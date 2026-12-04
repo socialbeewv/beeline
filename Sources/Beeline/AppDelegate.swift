@@ -61,6 +61,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Launch
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Close any older copy still running (for example, right after an update).
+        if let id = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            others.forEach { $0.terminate() }
+            if !others.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    others.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
+                }
+            }
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -136,7 +147,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Clients to detect: the ones in clients.json, plus every QuickBooks Time client not already listed.
     private func rebuildMatcher() {
-        var defs = config.clients
+        // Signed out: detect nothing and show no client names.
+        guard clock.isConnected else {
+            matcher = Matcher(clients: [])
+            detectionClients = []
+            candidate = nil
+            lastMatch = nil
+            return
+        }
+        // Only keep clients.json entries that match a job in this person's QuickBooks Time.
+        var defs = config.clients.filter { clock.option(for: $0) != nil }
         let listed = Set(defs.map { $0.name.lowercased() })
         var seen = Set<String>()
         for o in clock.options where !listed.contains(o.client.lowercased()) && !seen.contains(o.client) {

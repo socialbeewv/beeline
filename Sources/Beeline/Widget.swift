@@ -126,7 +126,7 @@ struct WidgetView: View {
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 } else {
-                    Text(clock.isConnected ? "Pick a client to clock in" : "Not connected \u{00B7} sign in under Preferences")
+                    Text(clock.isConnected ? "Pick a client to clock in" : "Sign in under Preferences to see your clients")
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }

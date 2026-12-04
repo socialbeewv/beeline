@@ -1,7 +1,7 @@
 {
-  "version": "0.5.1",
-  "build": 6,
+  "version": "0.5.2",
+  "build": 7,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Preferences window with Sign in with QuickBooks Time; your client list now comes from your own QuickBooks Time jobs."
+  "notes": "Fixes the blank Preferences window. No client names appear until you sign in to QuickBooks Time; your list then comes only from your own QuickBooks jobs."
 }

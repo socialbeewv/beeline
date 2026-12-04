@@ -91,14 +91,11 @@ final class ClockController: ObservableObject {
 
     // MARK: Setup
 
+    /// No client names are shown until this Mac signs in; the list comes only from QuickBooks Time.
     func configure(localClients: [ClientDef], taskTypes: [String]) {
         self.localClients = localClients
         self.taskTypes = taskTypes
-        if qb == nil { options = localOptions() }
-    }
-
-    private func localOptions() -> [ClientOption] {
-        localClients.map { ClientOption(key: "local:" + $0.name, name: $0.name, jobcodeId: nil, shortCode: $0.abbr ?? "") }
+        if qb == nil { options = [] }
     }
 
     func connectFromKeychain() async {
@@ -148,7 +145,7 @@ final class ClockController: ObservableObject {
         current = nil
         since = nil
         error = nil
-        options = localOptions()
+        options = []
         onChange?()
     }
 
@@ -200,7 +197,7 @@ final class ClockController: ObservableObject {
 
     /// Maps a client from clients.json to a QuickBooks Time job: `qbName` first, then name, short code, keywords.
     func option(for def: ClientDef) -> ClientOption? {
-        guard isConnected else { return options.first { $0.key == "local:" + def.name } }
+        guard isConnected else { return nil }
         let lowered = options.map { ($0, $0.name.lowercased()) }
         if let q = def.qbName?.lowercased(), !q.isEmpty,
            let hit = lowered.first(where: { $0.1.contains(q) }) { return hit.0 }

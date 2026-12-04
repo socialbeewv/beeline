@@ -101,7 +101,7 @@ struct PreferencesView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(width: 500, height: 640)
         .tint(beeGold)
         .onAppear {
             widgetShown = isWidgetShown()

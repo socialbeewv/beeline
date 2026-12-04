@@ -17,6 +17,8 @@ swift build -c release
 
 APP="$HOME/Applications/Beeline.app"
 pkill -x Beeline 2>/dev/null || true
+for i in 1 2 3 4 5; do pgrep -x Beeline >/dev/null || break; sleep 1; done
+pkill -9 -x Beeline 2>/dev/null || true
 mkdir -p "$HOME/Applications"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
