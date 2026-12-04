@@ -186,12 +186,12 @@ struct QBTime {
     }
 
     func clockIn(userId: Int, jobcodeId: Int, at: Date, notes: String, customfields: [String: String] = [:]) async throws -> Int {
-        var item: [String: Any] = [
+        var payload: [String: Any] = [
             "user_id": userId, "jobcode_id": jobcodeId, "type": "regular",
             "start": QBTime.iso(at), "end": "", "notes": notes
         ]
-        if !customfields.isEmpty { item["customfields"] = customfields }
-        let json = try await call("POST", "timesheets", body: ["data": [item]])
+        if !customfields.isEmpty { payload["customfields"] = customfields }
+        let json = try await call("POST", "timesheets", body: ["data": [payload]])
         let item = try checkItem(results(json, "timesheets").first)
         guard let id = int(item["id"]) else { throw QBError.unexpected("clock-in saved without an id") }
         return id
