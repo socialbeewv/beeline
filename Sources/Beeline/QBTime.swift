@@ -19,6 +19,19 @@ struct OpenTimesheet {
     let jobcodeId: Int
     let start: Date
     let notes: String
+    let customfields: [String: String]
+}
+
+/// A QuickBooks Time custom field on timesheets, e.g. "Service Item".
+struct CustomField {
+    let id: Int
+    let name: String
+    let required: Bool
+}
+
+struct CustomFieldItem {
+    let id: Int
+    let name: String
 }
 
 enum QBError: LocalizedError {
@@ -162,17 +175,23 @@ struct QBTime {
         for t in results(json, "timesheets") where (t["end"] as? String ?? "").isEmpty {
             if let id = int(t["id"]), let job = int(t["jobcode_id"]),
                let start = (t["start"] as? String).flatMap(QBTime.parseISO) {
-                return OpenTimesheet(id: id, jobcodeId: job, start: start, notes: t["notes"] as? String ?? "")
+                var cf: [String: String] = [:]
+                for (k, v) in (t["customfields"] as? [String: Any]) ?? [:] {
+                    if let s = v as? String, !s.isEmpty { cf[k] = s } else if let n = v as? NSNumber { cf[k] = n.stringValue }
+                }
+                return OpenTimesheet(id: id, jobcodeId: job, start: start, notes: t["notes"] as? String ?? "", customfields: cf)
             }
         }
         return nil
     }
 
-    func clockIn(userId: Int, jobcodeId: Int, at: Date, notes: String) async throws -> Int {
-        let json = try await call("POST", "timesheets", body: ["data": [[
+    func clockIn(userId: Int, jobcodeId: Int, at: Date, notes: String, customfields: [String: String] = [:]) async throws -> Int {
+        var item: [String: Any] = [
             "user_id": userId, "jobcode_id": jobcodeId, "type": "regular",
             "start": QBTime.iso(at), "end": "", "notes": notes
-        ]]])
+        ]
+        if !customfields.isEmpty { item["customfields"] = customfields }
+        let json = try await call("POST", "timesheets", body: ["data": [item]])
         let item = try checkItem(results(json, "timesheets").first)
         guard let id = int(item["id"]) else { throw QBError.unexpected("clock-in saved without an id") }
         return id
@@ -183,6 +202,64 @@ struct QBTime {
             "id": timesheetId, "end": QBTime.iso(at), "notes": notes
         ]]])
         _ = try checkItem(results(json, "timesheets").first)
+    }
+
+    func updateCustomFields(timesheetId: Int, customfields: [String: String]) async throws {
+        let json = try await call("PUT", "timesheets", body: ["data": [[
+            "id": timesheetId, "customfields": customfields
+        ]]])
+        _ = try checkItem(results(json, "timesheets").first)
+    }
+
+    /// The timesheet custom field that holds the QuickBooks service item, if this account has one.
+    func serviceItemField() async throws -> CustomField? {
+        let json = try await call("GET", "customfields", query: [
+            URLQueryItem(name: "active", value: "yes"),
+            URLQueryItem(name: "applies_to", value: "timesheet"),
+            URLQueryItem(name: "limit", value: "200")
+        ])
+        let fields = results(json, "customfields").compactMap { f -> CustomField? in
+            guard let id = int(f["id"]), (f["type"] as? String ?? "managed-list") == "managed-list" else { return nil }
+            return CustomField(id: id, name: f["name"] as? String ?? "Service Item", required: (f["required"] as? Bool) ?? false)
+        }
+        return fields.first { $0.name.lowercased().contains("service item") }
+            ?? fields.first { $0.name.lowercased().contains("service") }
+    }
+
+    func customFieldItems(fieldId: Int) async throws -> [CustomFieldItem] {
+        var items: [CustomFieldItem] = []
+        var page = 1
+        var more = true
+        while more && page <= 20 {
+            let json = try await call("GET", "customfielditems", query: [
+                URLQueryItem(name: "customfield_id", value: String(fieldId)),
+                URLQueryItem(name: "active", value: "yes"),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "page", value: String(page))
+            ])
+            items += results(json, "customfielditems").compactMap { i in
+                guard let id = int(i["id"]), let name = i["name"] as? String, !name.isEmpty else { return nil }
+                return CustomFieldItem(id: id, name: name)
+            }
+            more = json["more"] as? Bool ?? false
+            page += 1
+        }
+        return items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Item ids allowed for one job, if the account limits items per job; nil means no limit.
+    func allowedItemIds(fieldId: Int, jobcodeId: Int) async throws -> Set<Int>? {
+        let json = try await call("GET", "customfielditem_jobcode_filters", query: [
+            URLQueryItem(name: "jobcode_ids", value: String(jobcodeId))
+        ])
+        for f in results(json, "customfielditem_jobcode_filters") where int(f["id"]) == jobcodeId {
+            let map = f["filtered_customfielditems"] as? [String: Any] ?? [:]
+            if let ids = map[String(fieldId)] as? [Any] {
+                let set = Set(ids.compactMap { int($0) })
+                return set.isEmpty ? nil : set
+            }
+        }
+        return nil
     }
 
     func updateNotes(timesheetId: Int, notes: String) async throws {

@@ -84,8 +84,11 @@ struct WidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if clock.current != nil || clock.task != nil {
-                taskRow
+            if clock.pendingSwitch != nil
+                || (clock.current != nil && (clock.serviceField != nil || !clock.siblingOptions.isEmpty)) {
+                serviceRow
+            }
+            if clock.current != nil {
                 notesRow
             }
             if let s = updater.status {
@@ -171,46 +174,64 @@ struct WidgetView: View {
         }
     }
 
-    // MARK: Task (subtask) row
+    // MARK: Service item row (QuickBooks "Service Item", plus other jobs under the same client)
 
-    private var taskRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checklist").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
-            Menu {
-                let siblings = clock.siblingOptions
-                if !siblings.isEmpty {
-                    Section("QuickBooks jobs for \(clock.current?.client ?? "this client")") {
-                        ForEach(siblings) { o in
-                            Button(o.subtask ?? o.name) { Task { await clock.switchTo(o, task: clock.task) } }
+    private var serviceRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let pending = clock.pendingSwitch {
+                Text("Pick a service item to clock in to \(pending.client)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(beeGold)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "tag").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+                Menu {
+                    let siblings = clock.siblingOptions
+                    if !siblings.isEmpty && clock.pendingSwitch == nil {
+                        Section("QuickBooks jobs for \(clock.current?.client ?? "this client")") {
+                            ForEach(siblings) { o in
+                                Button(o.subtask ?? o.name) { Task { await clock.switchTo(o, serviceItem: clock.serviceItem) } }
+                            }
                         }
                     }
-                }
-                Section("Task") {
-                    ForEach(clock.taskTypes, id: \.self) { t in
-                        Button(t) { Task { await clock.setTask(t) } }
+                    if let field = clock.serviceField {
+                        Section(field.name) {
+                            if clock.serviceItems.isEmpty {
+                                Text("No service items found in QuickBooks Time")
+                            }
+                            ForEach(clock.serviceItems, id: \.self) { item in
+                                Button(item) { Task { await clock.setServiceItem(item) } }
+                            }
+                        }
                     }
+                } label: {
+                    Text(serviceLabel).font(.system(size: 12))
                 }
-                if clock.task != nil {
-                    Divider()
-                    Button("No task") { Task { await clock.setTask(nil) } }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(clock.busy)
+                Spacer()
+                if clock.pendingSwitch != nil {
+                    Button("Cancel") { clock.cancelPendingSwitch() }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
                 }
-            } label: {
-                Text(taskLabel).font(.system(size: 12))
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .disabled(clock.busy)
-            Spacer()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7)
+                .fill(clock.pendingSwitch != nil ? beeGold.opacity(0.18) : Color.primary.opacity(0.06)))
         }
     }
 
-    private var taskLabel: String {
-        let job = clock.current?.subtask
-        switch (job, clock.task) {
-        case let (j?, t?): return "\(j) \u{00B7} \(t)"
-        case let (j?, nil): return "\(j) \u{00B7} add a task"
-        case let (nil, t?): return t
-        default: return "Add a task"
+    private var serviceLabel: String {
+        let fieldName = clock.serviceField?.name ?? "Service Item"
+        let job = clock.pendingSwitch == nil ? clock.current?.subtask : nil
+        switch (job, clock.serviceItem) {
+        case let (j?, s?) where clock.pendingSwitch == nil: return "\(j) \u{00B7} \(s)"
+        case let (nil, s?) where clock.pendingSwitch == nil: return s
+        case let (j?, _): return "\(j) \u{00B7} pick a \(fieldName.lowercased())"
+        default: return "Pick a \(fieldName.lowercased())"
         }
     }
 

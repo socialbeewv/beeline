@@ -31,6 +31,16 @@ final class ClockController: ObservableObject {
     /// What the user is typing in the widget's notes box.
     @Published var notesDraft = ""
     @Published private(set) var notesSaved = true
+    /// QuickBooks service item: the account's field, the items allowed for the current client, and the chosen one.
+    @Published private(set) var serviceField: CustomField?
+    @Published private(set) var serviceItems: [String] = []
+    @Published private(set) var serviceItem: String?
+    /// A client switch waiting for a service item to be picked (when QuickBooks requires one).
+    @Published private(set) var pendingSwitch: ClientOption?
+    private var pendingAt: Date?
+    private var allServiceItems: [CustomFieldItem] = []
+    private var serviceItemsByJob: [Int: [String]] = [:]
+
     @Published private(set) var hiddenClients: Set<String> =
         Set(UserDefaults.standard.stringArray(forKey: "hiddenClients") ?? [])
 
@@ -125,6 +135,14 @@ final class ClockController: ObservableObject {
             connectedUser = user.name
             options = jobs.map { ClientOption(key: "job:\($0.id)", name: $0.path, jobcodeId: $0.id, shortCode: $0.shortCode) }
             if shouldSave { Keychain.saveCredentials(c) }
+            serviceItemsByJob = [:]
+            if let field = try? await client.serviceItemField() {
+                serviceField = field
+                allServiceItems = (try? await client.customFieldItems(fieldId: field.id)) ?? []
+            } else {
+                serviceField = nil
+                allServiceItems = []
+            }
             error = nil
             log.append([QBTime.iso(Date()), "connect", user.name, "", "ok, \(jobs.count) jobs"])
             await refresh()
@@ -139,6 +157,12 @@ final class ClockController: ObservableObject {
         Keychain.delete()
         qb = nil
         creds = nil
+        serviceField = nil
+        serviceItems = []
+        serviceItem = nil
+        pendingSwitch = nil
+        allServiceItems = []
+        serviceItemsByJob = [:]
         userId = nil
         connectedUser = nil
         openTimesheetId = nil
@@ -174,6 +198,10 @@ final class ClockController: ObservableObject {
                 current = options.first { $0.jobcodeId == open.jobcodeId }
                     ?? ClientOption(key: "job:\(open.jobcodeId)", name: "Job \(open.jobcodeId)", jobcodeId: open.jobcodeId, shortCode: "")
                 since = open.start
+                if let field = serviceField {
+                    serviceItem = open.customfields[String(field.id)]
+                    serviceItems = await allowedItems(for: open.jobcodeId)
+                }
                 // Take the server's notes unless the user has unsaved typing.
                 if notesSaved && open.notes != savedNotes {
                     let parsed = ClockController.parse(open.notes)
@@ -228,8 +256,22 @@ final class ClockController: ObservableObject {
     // MARK: Clock actions
 
     /// Switches job and/or task. Closes the open timesheet (saving its notes) and opens a new one at `requested`.
-    func switchTo(_ option: ClientOption, task newTask: String? = nil, at requested: Date = Date()) async {
-        guard !(option.key == current?.key && newTask == task) else { return }
+    func switchTo(_ option: ClientOption, task newTask: String? = nil, at requested: Date = Date(),
+                  serviceItem explicitItem: String? = nil) async {
+        var item: String? = explicitItem
+        if item == nil, let jobId = option.jobcodeId, serviceField != nil {
+            item = await rememberedItem(for: option, jobId: jobId)
+        }
+        // QuickBooks requires a service item and we don't know one for this client yet: ask first.
+        if serviceField?.required == true, item == nil, let jobId = option.jobcodeId {
+            pendingSwitch = option
+            pendingAt = min(requested, Date())
+            serviceItems = await allowedItems(for: jobId)
+            error = nil
+            onChange?()
+            return
+        }
+        guard !(option.key == current?.key && newTask == task && item == serviceItem) else { return }
         var at = min(requested, Date())
         if let s = since, at <= s { at = Date() }
         await ensureFresh()
@@ -258,25 +300,97 @@ final class ClockController: ObservableObject {
                 openTimesheetId = nil
                 log.append([QBTime.iso(Date()), "clock_out", current?.name ?? "", QBTime.iso(at), "ok"])
             }
-            let newId = try await qb.clockIn(userId: userId, jobcodeId: jobId, at: at, notes: openingNotes)
+            var cf: [String: String] = [:]
+            if let field = serviceField, let item { cf[String(field.id)] = item }
+            let newId = try await qb.clockIn(userId: userId, jobcodeId: jobId, at: at, notes: openingNotes, customfields: cf)
             openTimesheetId = newId
             current = option
             since = at
             task = newTask
+            serviceItem = item
+            pendingSwitch = nil
+            pendingAt = nil
+            if let item { rememberItem(item, jobId: jobId) }
+            serviceItems = await allowedItems(for: jobId)
             notesDraft = ""
             savedNotes = openingNotes
             notesSaved = true
             remember(option)
             retryAction = nil
             error = nil
-            log.append([QBTime.iso(Date()), "clock_in", option.name + (newTask.map { " [\($0)]" } ?? ""), QBTime.iso(at), "ok, timesheet \(newId)"])
+            log.append([QBTime.iso(Date()), "clock_in", option.name + (item.map { " / \($0)" } ?? ""), QBTime.iso(at), "ok, timesheet \(newId)"])
         } catch {
             self.error = "Not saved to QB Time: \(error.localizedDescription)"
             log.append([QBTime.iso(Date()), "switch", option.name, QBTime.iso(at), "failed: \(error.localizedDescription)"])
-            retryAction = { [weak self] in await self?.switchTo(option, task: newTask, at: at) }
+            retryAction = { [weak self] in await self?.switchTo(option, task: newTask, at: at, serviceItem: item) }
             await refresh()
         }
         onChange?()
+    }
+
+    // MARK: Service item
+
+    /// Picks the service item. Finishes a pending clock-in; within 2 minutes of clocking in it relabels the
+    /// timesheet; after that it starts a new timesheet so QuickBooks shows time per service item.
+    func setServiceItem(_ name: String) async {
+        if let pending = pendingSwitch {
+            await switchTo(pending, at: pendingAt ?? Date(), serviceItem: name)
+            return
+        }
+        guard let cur = current else { serviceItem = name; return }
+        guard name != serviceItem else { return }
+        if let s = since, Date().timeIntervalSince(s) < relabelWindow, let qb, let open = openTimesheetId, let field = serviceField {
+            busy = true
+            defer { busy = false }
+            do {
+                try await qb.updateCustomFields(timesheetId: open, customfields: [String(field.id): name])
+                serviceItem = name
+                if let jobId = cur.jobcodeId { rememberItem(name, jobId: jobId) }
+                error = nil
+                log.append([QBTime.iso(Date()), "service_item", cur.name + " / " + name, "", "ok"])
+            } catch {
+                self.error = "Service item not saved: \(error.localizedDescription)"
+            }
+            onChange?()
+        } else {
+            await switchTo(cur, task: task, serviceItem: name)
+        }
+    }
+
+    func cancelPendingSwitch() {
+        pendingSwitch = nil
+        pendingAt = nil
+        onChange?()
+    }
+
+    /// Items allowed for a job: the job's own list if QuickBooks limits it, otherwise every active item.
+    private func allowedItems(for jobId: Int) async -> [String] {
+        if let cached = serviceItemsByJob[jobId] { return cached }
+        var names = allServiceItems.map(\.name)
+        if let qb, let field = serviceField,
+           let ids = try? await qb.allowedItemIds(fieldId: field.id, jobcodeId: jobId) {
+            names = allServiceItems.filter { ids.contains($0.id) }.map(\.name)
+        }
+        serviceItemsByJob[jobId] = names
+        return names
+    }
+
+    /// The service item to use for a client: last one used for that client, else the current one,
+    /// as long as QuickBooks allows it for this client.
+    private func rememberedItem(for option: ClientOption, jobId: Int) async -> String? {
+        let byJob = UserDefaults.standard.dictionary(forKey: "serviceItemByJob") as? [String: String] ?? [:]
+        let allowed = await allowedItems(for: jobId)
+        for candidate in [byJob[String(jobId)], serviceItem, UserDefaults.standard.string(forKey: "lastServiceItem")] {
+            if let c = candidate, allowed.isEmpty || allowed.contains(c) { return c }
+        }
+        return nil
+    }
+
+    private func rememberItem(_ item: String, jobId: Int) {
+        var byJob = UserDefaults.standard.dictionary(forKey: "serviceItemByJob") as? [String: String] ?? [:]
+        byJob[String(jobId)] = item
+        UserDefaults.standard.set(byJob, forKey: "serviceItemByJob")
+        UserDefaults.standard.set(item, forKey: "lastServiceItem")
     }
 
     /// Picks a task type. Within 2 minutes of clocking in it relabels; after that it starts a new timesheet
