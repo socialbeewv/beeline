@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.socialbeewv.beeline</string>
+    <key>CFBundleName</key>
+    <string>Beeline</string>
+    <key>CFBundleDisplayName</key>
+    <string>Beeline</string>
+    <key>CFBundleExecutable</key>
+    <string>Beeline</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.5.1</string>
+    <key>CFBundleVersion</key>
+    <string>6</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>BeelineUpdateManifest</key>
+    <string>https://raw.githubusercontent.com/socialbeewv/beeline/main/latest.json</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Beeline reads the address of your active browser tab to tell which client you're working on. It never reads page content.</string>
+</dict>
+</plist>

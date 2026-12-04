@@ -1,0 +1,377 @@
+import AppKit
+import ApplicationServices
+import Combine
+import SwiftUI
+
+let beeGold = Color(red: 0.95, green: 0.73, blue: 0.18)
+
+/// Lets the widget be dragged anywhere by its background, and reports when its content size changes.
+final class DragHostingView<Content: View>: NSHostingView<Content> {
+    var onSizeChange: (() -> Void)?
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        onSizeChange?()
+    }
+}
+
+struct ClientRow: View {
+    let option: ClientOption
+    let isCurrent: Bool
+    let hidden: Bool
+    let onPick: () -> Void
+    let onToggleHidden: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(option.client).font(.system(size: 12, weight: isCurrent ? .bold : .medium)).lineLimit(1)
+                if let sub = option.subtask {
+                    Text(sub).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if isCurrent { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(beeGold) }
+            if hovering || hidden {
+                Button(action: onToggleHidden) {
+                    Image(systemName: hidden ? "eye" : "eye.slash").font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .help(hidden ? "Show \(option.client) again" : "Hide \(option.client)")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? beeGold.opacity(0.18) : Color.clear))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { if !hidden { onPick() } }
+    }
+}
+
+struct WidgetView: View {
+    @ObservedObject var clock: ClockController
+    @ObservedObject var updater: Updater
+    let onPick: (ClientOption) -> Void
+    let onClockOut: () -> Void
+    let onRetry: () -> Void
+    let onOpenAccessibility: () -> Void
+
+    @State private var picking = false
+    @State private var query = ""
+    @State private var showHidden = false
+    @FocusState private var searchFocused: Bool
+    @FocusState private var notesFocused: Bool
+
+    private var dotColor: Color {
+        if clock.error != nil { return .red }
+        if clock.busy { return .orange }
+        return clock.current == nil ? .gray : .green
+    }
+
+    private var listed: [ClientOption] {
+        let base = showHidden ? clock.hiddenOptions : clock.visibleOptions
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else {
+            // Recent first, then everything else.
+            let recent = showHidden ? [] : clock.recentOptions
+            return recent + base.filter { o in !recent.contains(o) }
+        }
+        return base.filter { $0.name.lowercased().contains(q) || $0.shortCode.lowercased() == q }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            if clock.current != nil || clock.task != nil {
+                taskRow
+                notesRow
+            }
+            if let s = updater.status {
+                Text(s).font(.system(size: 11)).foregroundStyle(beeGold)
+            }
+            if picking { picker }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(width: 360)
+        .background(RoundedRectangle(cornerRadius: 14).fill(.regularMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(beeGold.opacity(0.45), lineWidth: 1))
+        .tint(beeGold)
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .bottomTrailing) {
+                if let icon = Bundle.main.image(forResource: "MenuIcon") {
+                    Image(nsImage: icon).resizable().frame(width: 22, height: 22)
+                }
+                Circle().fill(dotColor).frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 1))
+                    .offset(x: 3, y: 2)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(clock.current?.client ?? "Not clocked in")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                if let e = clock.error {
+                    Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
+                } else if let s = clock.since {
+                    TimelineView(.periodic(from: .now, by: 15)) { _ in
+                        Text("\(elapsed(s)) \u{00B7} since \(timeText(s))")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(clock.isConnected ? "Pick a client to clock in" : "Not connected \u{00B7} sign in under Preferences")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if updater.available != nil && updater.status == nil {
+                Button("Update") { updater.promptInstall() }
+                    .font(.system(size: 11, weight: .bold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("A new version of Beeline is ready")
+            }
+
+            if clock.error != nil {
+                Button(action: onRetry) { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .help("Retry")
+            }
+
+            Button {
+                picking.toggle()
+                query = ""
+                showHidden = false
+                if picking { Task { @MainActor in try? await Task.sleep(nanoseconds: 80_000_000); searchFocused = true } }
+            } label: {
+                Text(picking ? "Done" : (clock.current == nil ? "Clock in" : "Switch"))
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(clock.busy)
+
+            if clock.current != nil {
+                Button(action: onClockOut) {
+                    Image(systemName: "stop.circle.fill").font(.system(size: 18))
+                }
+                .buttonStyle(.borderless)
+                .help("Clock out")
+                .disabled(clock.busy)
+            }
+        }
+    }
+
+    // MARK: Task (subtask) row
+
+    private var taskRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checklist").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+            Menu {
+                let siblings = clock.siblingOptions
+                if !siblings.isEmpty {
+                    Section("QuickBooks jobs for \(clock.current?.client ?? "this client")") {
+                        ForEach(siblings) { o in
+                            Button(o.subtask ?? o.name) { Task { await clock.switchTo(o, task: clock.task) } }
+                        }
+                    }
+                }
+                Section("Task") {
+                    ForEach(clock.taskTypes, id: \.self) { t in
+                        Button(t) { Task { await clock.setTask(t) } }
+                    }
+                }
+                if clock.task != nil {
+                    Divider()
+                    Button("No task") { Task { await clock.setTask(nil) } }
+                }
+            } label: {
+                Text(taskLabel).font(.system(size: 12))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(clock.busy)
+            Spacer()
+        }
+    }
+
+    private var taskLabel: String {
+        let job = clock.current?.subtask
+        switch (job, clock.task) {
+        case let (j?, t?): return "\(j) \u{00B7} \(t)"
+        case let (j?, nil): return "\(j) \u{00B7} add a task"
+        case let (nil, t?): return t
+        default: return "Add a task"
+        }
+    }
+
+    // MARK: Notes row
+
+    private var notesRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "note.text").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+            TextField("What are you working on? (Return saves)", text: $clock.notesDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .focused($notesFocused)
+                .onSubmit { Task { await clock.saveNotes() } }
+                .onChange(of: clock.notesDraft) { _ in clock.notesEdited() }
+                .onChange(of: notesFocused) { focused in
+                    if !focused { Task { await clock.saveNotes() } }
+                }
+            Image(systemName: clock.notesSaved ? "checkmark.circle.fill" : "pencil.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(clock.notesSaved ? beeGold : Color.secondary)
+                .help(clock.notesSaved ? "Saved to the timesheet" : "Press Return to save")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+    }
+
+    // MARK: Client picker (search + hide/unhide)
+
+    private var picker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField(showHidden ? "Search hidden clients" : "Search clients", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .focused($searchFocused)
+                    .onSubmit {
+                        if !showHidden, let first = listed.first { choose(first) }
+                    }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    if listed.isEmpty {
+                        Text(showHidden ? "No hidden clients" : "No clients match \u{201C}\(query)\u{201D}")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).padding(8)
+                    }
+                    ForEach(listed) { o in
+                        ClientRow(option: o, isCurrent: o.key == clock.current?.key, hidden: showHidden,
+                                  onPick: { choose(o) },
+                                  onToggleHidden: {
+                                      if showHidden { clock.unhide(client: o.client) } else { clock.hide(client: o.client) }
+                                  })
+                    }
+                }
+            }
+            .frame(height: min(240, CGFloat(max(listed.count, 1)) * 34))
+
+            HStack {
+                Button(showHidden ? "\u{2190} Back to clients" : "Hidden clients (\(Set(clock.hiddenOptions.map(\.client)).count))") {
+                    showHidden.toggle()
+                    query = ""
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+                Spacer()
+                Text("Hover a client to hide it").font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func choose(_ o: ClientOption) {
+        picking = false
+        query = ""
+        onPick(o)
+    }
+
+    private func elapsed(_ s: Date) -> String {
+        let minutes = max(0, Int(Date().timeIntervalSince(s) / 60))
+        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+    }
+
+    private func timeText(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        return f.string(from: d)
+    }
+}
+
+/// The always-on-top clock: floats above every app and every Space, remembers where you put it.
+@MainActor
+final class WidgetController {
+    private var panel: KeyPanel?
+    private var watchers: [AnyCancellable] = []
+
+    var isShowing: Bool { panel != nil }
+
+    func show(clock: ClockController, updater: Updater,
+              onPick: @escaping (ClientOption) -> Void,
+              onClockOut: @escaping () -> Void,
+              onRetry: @escaping () -> Void,
+              onOpenAccessibility: @escaping () -> Void) {
+        guard panel == nil else { return }
+        let view = WidgetView(clock: clock, updater: updater, onPick: onPick, onClockOut: onClockOut,
+                              onRetry: onRetry, onOpenAccessibility: onOpenAccessibility)
+        let host = DragHostingView(rootView: view)
+        let size = host.fittingSize
+
+        let p = KeyPanel(contentRect: NSRect(origin: .zero, size: size),
+                         styleMask: [.nonactivatingPanel, .borderless],
+                         backing: .buffered, defer: false)
+        p.contentView = host
+        p.level = .floating
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.isMovableByWindowBackground = true
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        if !p.setFrameUsingName("BeelineWidget") {
+            let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            p.setFrameOrigin(NSPoint(x: vf.maxX - size.width - 20, y: vf.minY + 20))
+        }
+        p.setFrameAutosaveName("BeelineWidget")
+        p.orderFrontRegardless()
+        panel = p
+
+        host.onSizeChange = { [weak self] in
+            Task { @MainActor in self?.fitToContent() }
+        }
+        watchers = [
+            clock.objectWillChange.sink { [weak self] _ in Task { @MainActor in self?.fitToContent() } },
+            updater.objectWillChange.sink { [weak self] _ in Task { @MainActor in self?.fitToContent() } }
+        ]
+        fitToContent()
+    }
+
+    /// Grows or shrinks with the content, keeping the top edge in place and staying on screen.
+    private func fitToContent() {
+        guard let p = panel, let host = p.contentView else { return }
+        let newSize = host.fittingSize
+        var frame = p.frame
+        guard abs(frame.height - newSize.height) > 0.5 || abs(frame.width - newSize.width) > 0.5 else { return }
+        frame.origin.y += frame.height - newSize.height
+        frame.size = newSize
+        if let vf = (p.screen ?? NSScreen.main)?.visibleFrame {
+            if frame.minY < vf.minY { frame.origin.y = vf.minY + 8 }
+            if frame.maxY > vf.maxY { frame.origin.y = vf.maxY - frame.height - 8 }
+        }
+        p.setFrame(frame, display: true)
+    }
+
+    func hide() {
+        watchers = []
+        panel?.orderOut(nil)
+        panel = nil
+    }
+}

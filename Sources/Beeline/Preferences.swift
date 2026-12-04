@@ -1,0 +1,132 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+
+struct PreferencesView: View {
+    @ObservedObject var clock: ClockController
+    @ObservedObject var auth: AuthController
+    @ObservedObject var updater: Updater
+
+    let onSignIn: () -> Void
+    let onUseToken: (String) -> Void
+    let onDisconnect: () -> Void
+    let isWidgetShown: () -> Bool
+    let onSetWidget: (Bool) -> Void
+    let onEditClients: () -> Void
+    let onReloadClients: () -> Void
+    let onOpenLogs: () -> Void
+    let onOpenAccessibility: () -> Void
+
+    @State private var token = ""
+    @State private var showToken = false
+    @State private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var widgetShown = true
+
+    var body: some View {
+        Form {
+            Section("QuickBooks Time") {
+                if let user = clock.connectedUser {
+                    LabeledContent("Connected as", value: user)
+                    Button("Disconnect", role: .destructive, action: onDisconnect)
+                } else {
+                    Text("Sign in with your own QuickBooks Time account. Each person connects their own; nobody shares a login or key.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        Button(auth.signingIn ? "Waiting for browser\u{2026}" : "Sign in with QuickBooks Time", action: onSignIn)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(auth.signingIn || !auth.relayReady)
+                        if auth.signingIn {
+                            Button("Cancel") { auth.cancel() }
+                        }
+                    }
+                    if !auth.relayReady {
+                        Text("Sign-in isn't switched on yet. Use an API token below until it is.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("Use an API token instead", isExpanded: $showToken) {
+                        Text("Only paste a token you created yourself. A token clocks in whoever made it.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            SecureField("Access token", text: $token)
+                            Button("Connect") {
+                                let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !t.isEmpty else { return }
+                                token = ""
+                                onUseToken(t)
+                            }
+                        }
+                    }
+                }
+                if let m = auth.message {
+                    Text(m).font(.caption).foregroundStyle(.orange)
+                }
+                if let e = clock.error {
+                    Text(e).font(.caption).foregroundStyle(.red)
+                }
+            }
+
+            Section("General") {
+                Toggle("Open Beeline when my Mac starts", isOn: $openAtLogin)
+                    .onChange(of: openAtLogin) { on in
+                        do {
+                            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                        } catch {
+                            openAtLogin = SMAppService.mainApp.status == .enabled
+                            SMAppService.openSystemSettingsLoginItems()
+                        }
+                    }
+                Toggle("Show the desktop widget", isOn: $widgetShown)
+                    .onChange(of: widgetShown) { onSetWidget($0) }
+                if !AXIsProcessTrusted() {
+                    Button("Allow Beeline to spot client switches\u{2026}", action: onOpenAccessibility)
+                }
+            }
+
+            Section("Clients and logs") {
+                HStack {
+                    Button("Edit clients and keywords\u{2026}", action: onEditClients)
+                    Button("Reload clients", action: onReloadClients)
+                }
+                Button("Open log folder", action: onOpenLogs)
+            }
+
+            Section("Updates") {
+                LabeledContent("Version", value: "Beeline \(updater.currentVersion)")
+                if let r = updater.available {
+                    Button("Update to \(r.version)\u{2026}") { updater.promptInstall() }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("Check for Updates") { Task { await updater.check(userInitiated: true) } }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480)
+        .tint(beeGold)
+        .onAppear {
+            widgetShown = isWidgetShown()
+            openAtLogin = SMAppService.mainApp.status == .enabled
+        }
+    }
+}
+
+@MainActor
+final class PreferencesController {
+    private var window: NSWindow?
+
+    func show(_ view: PreferencesView) {
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = window {
+            w.contentViewController = NSHostingController(rootView: view)
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
+        let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+        w.title = "Beeline Preferences"
+        w.styleMask = [.titled, .closable]
+        w.isReleasedWhenClosed = false
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        window = w
+    }
+}

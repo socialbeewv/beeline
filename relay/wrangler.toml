@@ -1,0 +1,7 @@
+name = "beeline-auth"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[kv_namespaces]]
+binding = "AUTH_KV"
+id = "PASTE_KV_NAMESPACE_ID"   # only needed if deploying with the wrangler CLI
