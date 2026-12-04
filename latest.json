@@ -2,6 +2,6 @@
   "version": "0.5.1",
   "build": 6,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
-  "authRelay": "",
+  "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
   "notes": "Preferences window with Sign in with QuickBooks Time; your client list now comes from your own QuickBooks Time jobs."
 }
