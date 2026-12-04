@@ -1,7 +1,7 @@
 {
-  "version": "0.6.1",
-  "build": 9,
+  "version": "0.6.2",
+  "build": 10,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Fixes the Service Item error: picking a service item now adds it to your current timesheet, and every switch and clock-out carries it to QuickBooks."
+  "notes": "Check for Updates now always sees the newest version right away."
 }

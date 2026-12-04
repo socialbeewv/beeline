@@ -31,7 +31,10 @@ final class Updater: ObservableObject {
             return
         }
         do {
-            let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            // A fresh query string on every check skips GitHub's few-minute cache of the update file.
+            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            comps?.queryItems = [URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970)))]
+            let req = URLRequest(url: comps?.url ?? url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             let (data, response) = try await URLSession.shared.data(for: req)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
