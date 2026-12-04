@@ -3,8 +3,8 @@
 // The QuickBooks client secret lives only here, as a Worker secret, never in the app or on GitHub.
 //
 // Settings (Worker > Settings > Variables and Secrets):
-//   CLIENT_ID      text    - from the QuickBooks Time API app named "Beeline"
-//   CLIENT_SECRET  secret  - from the same app
+//   CLIENT_ID (or AuthClientID)          text    - from the QuickBooks Time API app named "Beeline"
+//   CLIENT_SECRET (or AuthClientSecret)  secret  - from the same app
 //   REDIRECT_URI   text    - https://<this worker's address>/callback (must also be the app's OAuth Redirect URI)
 // KV namespace binding: AUTH_KV (holds a finished sign-in for at most 5 minutes until Beeline collects it)
 
@@ -19,7 +19,7 @@ export default {
       if (!isHex64(state)) return page("Something's off", "Open Preferences in Beeline and click Sign in again.", 400);
       const a = new URL(QB + "/authorize");
       a.searchParams.set("response_type", "code");
-      a.searchParams.set("client_id", env.CLIENT_ID);
+      a.searchParams.set("client_id", (env.CLIENT_ID || env.AuthClientID));
       a.searchParams.set("redirect_uri", env.REDIRECT_URI);
       a.searchParams.set("state", state);
       return Response.redirect(a.toString(), 302);
@@ -77,7 +77,7 @@ function grant(env, params, accessToken) {
   return fetch(QB + "/grant", {
     method: "POST",
     headers,
-    body: new URLSearchParams({ ...params, client_id: env.CLIENT_ID, client_secret: env.CLIENT_SECRET }),
+    body: new URLSearchParams({ ...params, client_id: (env.CLIENT_ID || env.AuthClientID), client_secret: (env.CLIENT_SECRET || env.AuthClientSecret) }),
   });
 }
 
