@@ -1,7 +1,7 @@
 {
-  "version": "0.6.2",
-  "build": 10,
+  "version": "0.7",
+  "build": 11,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Check for Updates now always sees the newest version right away."
+  "notes": "Move the widget anywhere by dragging it, resize it from the bottom-right corner, and set its transparency in Preferences > Widget. It turns solid when your mouse is over it."
 }

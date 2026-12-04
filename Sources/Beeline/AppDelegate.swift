@@ -490,7 +490,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onEditClients: { [weak self] in self?.openConfig() },
             onReloadClients: { [weak self] in self?.reload() },
             onOpenLogs: { [weak self] in self?.openFolder() },
-            onOpenAccessibility: { [weak self] in self?.openAccessibility() })
+            onOpenAccessibility: { [weak self] in self?.openAccessibility() },
+            onResetWidgetPosition: { [weak self] in
+                guard let self else { return }
+                if !self.widget.isShowing { self.toggleWidget() }
+                self.widget.resetPosition()
+            })
         preferences.show(view)
     }
 

@@ -6,6 +6,7 @@ struct PreferencesView: View {
     @ObservedObject var clock: ClockController
     @ObservedObject var auth: AuthController
     @ObservedObject var updater: Updater
+    @ObservedObject var widgetSettings = WidgetSettings.shared
 
     let onSignIn: () -> Void
     let onUseToken: (String) -> Void
@@ -16,6 +17,7 @@ struct PreferencesView: View {
     let onReloadClients: () -> Void
     let onOpenLogs: () -> Void
     let onOpenAccessibility: () -> Void
+    let onResetWidgetPosition: () -> Void
 
     @State private var token = ""
     @State private var showToken = false
@@ -82,6 +84,22 @@ struct PreferencesView: View {
                 }
             }
 
+            Section("Widget") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Transparency: \(Int(widgetSettings.opacity * 100))% visible")
+                    Slider(value: $widgetSettings.opacity, in: 0.3...1.0)
+                    Text("The widget turns fully solid while your mouse is over it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Width: \(Int(widgetSettings.width)) points")
+                    Slider(value: $widgetSettings.width, in: WidgetSettings.minWidth...WidgetSettings.maxWidth)
+                    Text("You can also drag the grip in the widget's bottom-right corner.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Reset widget position", action: onResetWidgetPosition)
+            }
+
             Section("Clients and logs") {
                 HStack {
                     Button("Edit clients and keywords\u{2026}", action: onEditClients)
@@ -101,7 +119,7 @@ struct PreferencesView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 640)
+        .frame(width: 500, height: 720)
         .tint(beeGold)
         .onAppear {
             widgetShown = isWidgetShown()

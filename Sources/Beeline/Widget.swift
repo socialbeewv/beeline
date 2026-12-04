@@ -5,6 +5,76 @@ import SwiftUI
 
 let beeGold = Color(red: 0.95, green: 0.73, blue: 0.18)
 
+/// Widget look-and-feel the user controls: width (resize grip or Preferences) and transparency.
+@MainActor
+final class WidgetSettings: ObservableObject {
+    static let shared = WidgetSettings()
+    static let minWidth: Double = 300, maxWidth: Double = 720
+
+    @Published var width: Double {
+        didSet { UserDefaults.standard.set(width, forKey: "widgetWidth") }
+    }
+    /// 0.3 to 1.0. The widget is always fully solid while the mouse is over it.
+    @Published var opacity: Double {
+        didSet { UserDefaults.standard.set(opacity, forKey: "widgetOpacity") }
+    }
+
+    private init() {
+        let w = UserDefaults.standard.double(forKey: "widgetWidth")
+        width = w == 0 ? 360 : min(max(w, WidgetSettings.minWidth), WidgetSettings.maxWidth)
+        let o = UserDefaults.standard.double(forKey: "widgetOpacity")
+        opacity = o == 0 ? 1.0 : min(max(o, 0.3), 1.0)
+    }
+}
+
+/// An empty area that moves the window when dragged (placed behind the widget's controls).
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Bottom-right corner grip: drag left or right to change the widget's width.
+struct ResizeGrip: NSViewRepresentable {
+    let onResize: (CGFloat) -> Void   // horizontal change since the drag started
+    let onEnd: () -> Void
+
+    final class GripView: NSView {
+        var onResize: ((CGFloat) -> Void)?
+        var onEnd: (() -> Void)?
+        private var startX: CGFloat = 0
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+        override func mouseDown(with event: NSEvent) { startX = NSEvent.mouseLocation.x }
+        override func mouseDragged(with event: NSEvent) { onResize?(NSEvent.mouseLocation.x - startX) }
+        override func mouseUp(with event: NSEvent) { onEnd?() }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor(calibratedRed: 0.95, green: 0.73, blue: 0.18, alpha: 0.8).setStroke()
+            let path = NSBezierPath()
+            path.lineWidth = 1.2
+            for i in 0..<3 {
+                let o = CGFloat(i) * 4 + 3
+                path.move(to: NSPoint(x: bounds.maxX - o, y: bounds.minY + 2))
+                path.line(to: NSPoint(x: bounds.maxX - 2, y: bounds.minY + o))
+            }
+            path.stroke()
+        }
+    }
+    func makeNSView(context: Context) -> NSView {
+        let v = GripView()
+        v.onResize = onResize
+        v.onEnd = onEnd
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? GripView)?.onResize = onResize
+        (nsView as? GripView)?.onEnd = onEnd
+    }
+}
+
 /// Lets the widget be dragged anywhere by its background, and reports when its content size changes.
 final class DragHostingView<Content: View>: NSHostingView<Content> {
     var onSizeChange: (() -> Void)?
@@ -53,12 +123,15 @@ struct ClientRow: View {
 struct WidgetView: View {
     @ObservedObject var clock: ClockController
     @ObservedObject var updater: Updater
+    @ObservedObject var settings = WidgetSettings.shared
     let onPick: (ClientOption) -> Void
     let onClockOut: () -> Void
     let onRetry: () -> Void
     let onOpenAccessibility: () -> Void
+    let onHover: (Bool) -> Void
 
     @State private var picking = false
+    @State private var resizeStartWidth: Double?
     @State private var query = ""
     @State private var showHidden = false
     @FocusState private var searchFocused: Bool
@@ -98,9 +171,27 @@ struct WidgetView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .frame(width: 360)
-        .background(RoundedRectangle(cornerRadius: 14).fill(.regularMaterial))
+        .frame(width: settings.width)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 14).fill(.regularMaterial)
+                WindowDragArea()
+            }
+        )
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(beeGold.opacity(0.45), lineWidth: 1))
+        .overlay(alignment: .bottomTrailing) {
+            ResizeGrip(
+                onResize: { dx in
+                    let start = resizeStartWidth ?? settings.width
+                    if resizeStartWidth == nil { resizeStartWidth = start }
+                    settings.width = min(max(start + Double(dx), WidgetSettings.minWidth), WidgetSettings.maxWidth)
+                },
+                onEnd: { resizeStartWidth = nil })
+            .frame(width: 16, height: 16)
+            .padding(3)
+            .help("Drag to resize")
+        }
+        .onHover { onHover($0) }
         .tint(beeGold)
     }
 
@@ -109,10 +200,11 @@ struct WidgetView: View {
     private var header: some View {
         HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
+                WindowDragArea().frame(width: 24, height: 24)
                 if let icon = Bundle.main.image(forResource: "MenuIcon") {
-                    Image(nsImage: icon).resizable().frame(width: 22, height: 22)
+                    Image(nsImage: icon).resizable().frame(width: 22, height: 22).allowsHitTesting(false)
                 }
-                Circle().fill(dotColor).frame(width: 9, height: 9)
+                Circle().fill(dotColor).frame(width: 9, height: 9).allowsHitTesting(false)
                     .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 1))
                     .offset(x: 3, y: 2)
             }
@@ -331,6 +423,8 @@ struct WidgetView: View {
 final class WidgetController {
     private var panel: KeyPanel?
     private var watchers: [AnyCancellable] = []
+    private var hovering = false
+    private let settings = WidgetSettings.shared
 
     var isShowing: Bool { panel != nil }
 
@@ -341,7 +435,11 @@ final class WidgetController {
               onOpenAccessibility: @escaping () -> Void) {
         guard panel == nil else { return }
         let view = WidgetView(clock: clock, updater: updater, onPick: onPick, onClockOut: onClockOut,
-                              onRetry: onRetry, onOpenAccessibility: onOpenAccessibility)
+                              onRetry: onRetry, onOpenAccessibility: onOpenAccessibility,
+                              onHover: { [weak self] inside in
+                                  self?.hovering = inside
+                                  self?.applyOpacity()
+                              })
         let host = DragHostingView(rootView: view)
         let size = host.fittingSize
 
@@ -370,9 +468,28 @@ final class WidgetController {
         }
         watchers = [
             clock.objectWillChange.sink { [weak self] _ in Task { @MainActor in self?.fitToContent() } },
-            updater.objectWillChange.sink { [weak self] _ in Task { @MainActor in self?.fitToContent() } }
+            updater.objectWillChange.sink { [weak self] _ in Task { @MainActor in self?.fitToContent() } },
+            settings.objectWillChange.sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.fitToContent()
+                    self?.applyOpacity()
+                }
+            }
         ]
         fitToContent()
+        applyOpacity()
+    }
+
+    private func applyOpacity() {
+        panel?.animator().alphaValue = hovering ? 1.0 : CGFloat(settings.opacity)
+    }
+
+    /// Puts the widget back in the bottom-right corner of the main screen.
+    func resetPosition() {
+        guard let p = panel else { return }
+        let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        p.setFrameOrigin(NSPoint(x: vf.maxX - p.frame.width - 20, y: vf.minY + 20))
+        p.saveFrame(usingName: "BeelineWidget")
     }
 
     /// Grows or shrinks with the content, keeping the top edge in place and staying on screen.
@@ -386,6 +503,7 @@ final class WidgetController {
         if let vf = (p.screen ?? NSScreen.main)?.visibleFrame {
             if frame.minY < vf.minY { frame.origin.y = vf.minY + 8 }
             if frame.maxY > vf.maxY { frame.origin.y = vf.maxY - frame.height - 8 }
+            if frame.maxX > vf.maxX { frame.origin.x = max(vf.minX, vf.maxX - frame.width - 8) }
         }
         p.setFrame(frame, display: true)
     }
