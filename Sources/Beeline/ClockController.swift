@@ -263,7 +263,7 @@ final class ClockController: ObservableObject {
             item = await rememberedItem(for: option, jobId: jobId)
         }
         // QuickBooks requires a service item and we don't know one for this client yet: ask first.
-        if serviceField?.required == true, item == nil, let jobId = option.jobcodeId {
+        if serviceField != nil, item == nil, let jobId = option.jobcodeId {
             pendingSwitch = option
             pendingAt = min(requested, Date())
             serviceItems = await allowedItems(for: jobId)
@@ -296,7 +296,9 @@ final class ClockController: ObservableObject {
         defer { busy = false }
         do {
             if let open = openTimesheetId {
-                try await qb.clockOut(timesheetId: open, at: at, notes: closingNotes)
+                var closingCF: [String: String] = [:]
+                if let field = serviceField, let closingItem = serviceItem ?? item { closingCF[String(field.id)] = closingItem }
+                try await qb.clockOut(timesheetId: open, at: at, notes: closingNotes, customfields: closingCF)
                 openTimesheetId = nil
                 log.append([QBTime.iso(Date()), "clock_out", current?.name ?? "", QBTime.iso(at), "ok"])
             }
@@ -339,7 +341,9 @@ final class ClockController: ObservableObject {
         }
         guard let cur = current else { serviceItem = name; return }
         guard name != serviceItem else { return }
-        if let s = since, Date().timeIntervalSince(s) < relabelWindow, let qb, let open = openTimesheetId, let field = serviceField {
+        let missing = serviceItem == nil
+        let recent = since.map { Date().timeIntervalSince($0) < relabelWindow } ?? false
+        if missing || recent, let qb, let open = openTimesheetId, let field = serviceField {
             busy = true
             defer { busy = false }
             do {
@@ -449,7 +453,9 @@ final class ClockController: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            try await qb.clockOut(timesheetId: open, at: at, notes: closingNotes)
+            var closingCF: [String: String] = [:]
+            if let field = serviceField, let item = serviceItem { closingCF[String(field.id)] = item }
+            try await qb.clockOut(timesheetId: open, at: at, notes: closingNotes, customfields: closingCF)
             log.append([QBTime.iso(Date()), "clock_out", current?.name ?? "", QBTime.iso(at), "ok"])
             openTimesheetId = nil
             current = nil
@@ -461,7 +467,10 @@ final class ClockController: ObservableObject {
             retryAction = nil
             error = nil
         } catch {
-            self.error = "Clock-out not saved: \(error.localizedDescription)"
+            let msg = error.localizedDescription
+            self.error = (serviceField != nil && serviceItem == nil && msg.lowercased().contains("service"))
+                ? "Pick a service item for this timesheet first, then clock out."
+                : "Clock-out not saved: \(msg)"
             log.append([QBTime.iso(Date()), "clock_out", current?.name ?? "", QBTime.iso(at), "failed: \(error.localizedDescription)"])
             retryAction = { [weak self] in await self?.clockOut(at: at) }
         }

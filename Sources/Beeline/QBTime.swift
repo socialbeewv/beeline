@@ -197,10 +197,10 @@ struct QBTime {
         return id
     }
 
-    func clockOut(timesheetId: Int, at: Date, notes: String) async throws {
-        let json = try await call("PUT", "timesheets", body: ["data": [[
-            "id": timesheetId, "end": QBTime.iso(at), "notes": notes
-        ]]])
+    func clockOut(timesheetId: Int, at: Date, notes: String, customfields: [String: String] = [:]) async throws {
+        var payload: [String: Any] = ["id": timesheetId, "end": QBTime.iso(at), "notes": notes]
+        if !customfields.isEmpty { payload["customfields"] = customfields }
+        let json = try await call("PUT", "timesheets", body: ["data": [payload]])
         _ = try checkItem(results(json, "timesheets").first)
     }
 

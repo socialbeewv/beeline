@@ -1,7 +1,7 @@
 {
-  "version": "0.6",
-  "build": 8,
+  "version": "0.6.1",
+  "build": 9,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "New Service Item picker on the widget, loaded from your QuickBooks Time service items and saved with every clock-in and switch. Beeline remembers the last service item you used for each client."
+  "notes": "Fixes the Service Item error: picking a service item now adds it to your current timesheet, and every switch and clock-out carries it to QuickBooks."
 }
