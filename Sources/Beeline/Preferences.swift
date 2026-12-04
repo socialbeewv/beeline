@@ -36,6 +36,7 @@ struct PreferencesView: View {
             Section("QuickBooks Time") {
                 if let user = clock.connectedUser {
                     LabeledContent("Connected as", value: user)
+                    LabeledContent("Role", value: clock.isManager ? "Admin / manager (Team view on)" : "Employee")
                     Button("Disconnect", role: .destructive, action: onDisconnect)
                 } else {
                     Text("Sign in with your own QuickBooks Time account. Each person connects their own; nobody shares a login or key.")

@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let auth = AuthController()
     private let preferences = PreferencesController()
     private let notice = NoticeController()
+    private lazy var team = TeamController(clock: clock)
+    private lazy var teamWindow = TeamWindowController(team: team)
     private var reminderTimer: Timer?
     private lazy var reminders = Reminders(
         clock: clock, notice: notice,
@@ -424,6 +426,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(switchItem)
         if clock.current != nil { add(menu, "Clock out", #selector(clockOutNow)) }
         add(menu, widget.isShowing ? "Hide desktop widget" : "Show desktop widget", #selector(toggleWidget))
+        if clock.isManager {
+            add(menu, "Team view\u{2026}", #selector(openTeam))
+        }
         menu.addItem(.separator())
 
         if let s = last {
@@ -478,6 +483,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func clockOutNow() { Task { await clock.clockOut() } }
+
+    @objc private func openTeam() { teamWindow.show() }
 
     @objc private func checkUpdates() { Task { await updater.check(userInitiated: true) } }
 

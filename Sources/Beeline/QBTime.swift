@@ -110,14 +110,105 @@ struct QBTime {
         return item
     }
 
-    func currentUser() async throws -> (id: Int, name: String) {
+    /// The signed-in user. `isManager` comes from QuickBooks Time's own permissions (only shown to
+    /// managers and admins), so nobody can make themselves an admin inside Beeline.
+    func currentUser() async throws -> (id: Int, name: String, isManager: Bool) {
         let json = try await call("GET", "current_user")
         guard let u = results(json, "users").first, let id = int(u["id"]) else {
             throw QBError.unexpected("couldn't read the signed-in user")
         }
         let name = [u["first_name"] as? String, u["last_name"] as? String]
             .compactMap { $0 }.joined(separator: " ")
-        return (id, name.isEmpty ? "User \(id)" : name)
+        let perms = u["permissions"] as? [String: Any] ?? [:]
+        let isManager = ["admin", "status_box", "manage_timesheets", "approve_timesheets"]
+            .contains { (perms[$0] as? Bool) == true }
+        return (id, name.isEmpty ? "User \(id)" : name, isManager)
+    }
+
+    struct TeamMember {
+        let id: Int
+        let name: String
+    }
+
+    struct TeamClock {
+        let userId: Int
+        let jobPath: String
+        let start: Date
+        let notes: String
+        let customfields: [String: String]
+    }
+
+    /// Everyone active on the account that this signed-in manager can see.
+    func activeUsers() async throws -> [TeamMember] {
+        var members: [TeamMember] = []
+        var page = 1
+        var more = true
+        while more && page <= 20 {
+            let json = try await call("GET", "users", query: [
+                URLQueryItem(name: "active", value: "yes"),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "page", value: String(page))
+            ])
+            members += results(json, "users").compactMap { u in
+                guard let id = int(u["id"]) else { return nil }
+                let name = [u["first_name"] as? String, u["last_name"] as? String]
+                    .compactMap { $0 }.joined(separator: " ")
+                return TeamMember(id: id, name: name.isEmpty ? "User \(id)" : name)
+            }
+            more = json["more"] as? Bool ?? false
+            page += 1
+        }
+        return members
+    }
+
+    /// Every open timesheet this manager can see, with job names from QuickBooks' supplemental data.
+    func teamOpenTimesheets() async throws -> [TeamClock] {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        var clocks: [TeamClock] = []
+        var jobs: [Int: (name: String, parent: Int)] = [:]
+        var page = 1
+        var more = true
+        var sheets: [[String: Any]] = []
+        while more && page <= 20 {
+            let json = try await call("GET", "timesheets", query: [
+                URLQueryItem(name: "on_the_clock", value: "yes"),
+                URLQueryItem(name: "start_date", value: df.string(from: Date().addingTimeInterval(-7 * 86400))),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "page", value: String(page))
+            ])
+            sheets += results(json, "timesheets")
+            let supplemental = (json["supplemental_data"] as? [String: Any])?["jobcodes"] as? [String: Any] ?? [:]
+            for value in supplemental.values {
+                if let j = value as? [String: Any], let id = int(j["id"]) {
+                    jobs[id] = (j["name"] as? String ?? "Job \(id)", int(j["parent_id"]) ?? 0)
+                }
+            }
+            more = json["more"] as? Bool ?? false
+            page += 1
+        }
+        func path(_ id: Int) -> String {
+            var parts: [String] = []
+            var cursor = id
+            var steps = 0
+            while let node = jobs[cursor], steps < 6 {
+                parts.insert(node.name, at: 0)
+                cursor = node.parent
+                steps += 1
+            }
+            return parts.isEmpty ? "Job \(id)" : parts.joined(separator: " \u{203A} ")
+        }
+        for t in sheets where (t["end"] as? String ?? "").isEmpty {
+            guard let uid = int(t["user_id"]), let job = int(t["jobcode_id"]),
+                  let start = (t["start"] as? String).flatMap(QBTime.parseISO) else { continue }
+            var cf: [String: String] = [:]
+            for (k, v) in (t["customfields"] as? [String: Any]) ?? [:] {
+                if let s = v as? String, !s.isEmpty { cf[k] = s } else if let n = v as? NSNumber { cf[k] = n.stringValue }
+            }
+            clocks.append(TeamClock(userId: uid, jobPath: path(job), start: start,
+                                    notes: t["notes"] as? String ?? "", customfields: cf))
+        }
+        return clocks
     }
 
     /// Active regular jobcodes you can track time to (no sub-jobs underneath), with readable paths.

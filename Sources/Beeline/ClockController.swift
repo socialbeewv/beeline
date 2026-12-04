@@ -23,6 +23,8 @@ final class ClockController: ObservableObject {
     @Published private(set) var current: ClientOption?
     @Published private(set) var since: Date?
     @Published private(set) var connectedUser: String?
+    /// True when this person is an admin or manager in QuickBooks Time (unlocks the Team view).
+    @Published private(set) var isManager = false
     @Published var error: String?
     @Published private(set) var busy = false
 
@@ -135,6 +137,7 @@ final class ClockController: ObservableObject {
             creds = c
             userId = user.id
             connectedUser = user.name
+            isManager = user.isManager
             options = jobs.map { ClientOption(key: "job:\($0.id)", name: $0.path, jobcodeId: $0.id, shortCode: $0.shortCode) }
             if shouldSave { Keychain.saveCredentials(c) }
             serviceItemsByJob = [:]
@@ -159,6 +162,7 @@ final class ClockController: ObservableObject {
         Keychain.delete()
         qb = nil
         creds = nil
+        isManager = false
         serviceField = nil
         serviceItems = []
         serviceItem = nil
@@ -489,6 +493,41 @@ final class ClockController: ObservableObject {
         guard current == nil, error == nil else { return }
         await switchTo(cur, task: keepTask, at: to, serviceItem: item)
         log.append([QBTime.iso(Date()), "away_removed", cur.name, QBTime.iso(from) + " to " + QBTime.iso(to), error == nil ? "ok" : "failed"])
+    }
+
+    /// Live status for everyone this manager can see in QuickBooks Time.
+    func teamSnapshot() async throws -> [TeamRow] {
+        await ensureFresh()
+        guard let qb, isManager else { return [] }
+        async let membersCall = qb.activeUsers()
+        async let clocksCall = qb.teamOpenTimesheets()
+        let (members, clocks) = try await (membersCall, clocksCall)
+        let byUser = Dictionary(clocks.map { ($0.userId, $0) }, uniquingKeysWith: { a, b in a.start > b.start ? a : b })
+        let fieldKey = serviceField.map { String($0.id) }
+        var rows = members.map { m -> TeamRow in
+            if let c = byUser[m.id] {
+                let parts = c.jobPath.components(separatedBy: " \u{203A} ")
+                return TeamRow(id: m.id, name: m.name, clockedIn: true,
+                               client: parts.first ?? c.jobPath,
+                               subJob: parts.count > 1 ? parts.dropFirst().joined(separator: " \u{203A} ") : nil,
+                               serviceItem: fieldKey.flatMap { c.customfields[$0] },
+                               since: c.start,
+                               notes: ClockController.parse(c.notes).text)
+            }
+            return TeamRow(id: m.id, name: m.name, clockedIn: false, client: nil, subJob: nil,
+                           serviceItem: nil, since: nil, notes: "")
+        }
+        // Someone clocked in who isn't in the user list (rare): still show them.
+        let known = Set(members.map(\.id))
+        for c in clocks where !known.contains(c.userId) {
+            rows.append(TeamRow(id: c.userId, name: "User \(c.userId)", clockedIn: true, client: c.jobPath,
+                                subJob: nil, serviceItem: fieldKey.flatMap { c.customfields[$0] },
+                                since: c.start, notes: ClockController.parse(c.notes).text))
+        }
+        return rows.sorted {
+            if $0.clockedIn != $1.clockedIn { return $0.clockedIn }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
     }
 
     func retry() async {

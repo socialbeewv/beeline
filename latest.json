@@ -1,7 +1,7 @@
 {
-  "version": "0.8",
-  "build": 12,
+  "version": "0.9",
+  "build": 13,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Reminders: morning clock-in nudge, clock-in when you come back to your Mac, optional 'Still on this client?' check-ins, end-of-day catch, and a fix for time away from your Mac. Set them in Preferences > Reminders."
+  "notes": "Team view for admins and managers (gold B menu > Team view): see what everyone is clocked into, their service item, time on the clock and notes, live. Roles come from QuickBooks Time permissions."
 }
