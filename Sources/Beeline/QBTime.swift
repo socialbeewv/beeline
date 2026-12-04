@@ -138,6 +138,75 @@ struct QBTime {
         let customfields: [String: String]
     }
 
+    struct HistoryEntry: Identifiable {
+        let id: Int
+        let day: Date
+        let start: Date?
+        let end: Date?          // nil while still on the clock, or for manual entries
+        let seconds: Int
+        let jobPath: String
+        let notes: String
+        let customfields: [String: String]
+        let manual: Bool
+    }
+
+    /// One person's timesheets between two dates (inclusive), newest first.
+    func timesheets(userId: Int, from: Date, to: Date) async throws -> [HistoryEntry] {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        var jobs: [Int: (name: String, parent: Int)] = [:]
+        var sheets: [[String: Any]] = []
+        var page = 1
+        var more = true
+        while more && page <= 30 {
+            let json = try await call("GET", "timesheets", query: [
+                URLQueryItem(name: "user_ids", value: String(userId)),
+                URLQueryItem(name: "start_date", value: df.string(from: from)),
+                URLQueryItem(name: "end_date", value: df.string(from: to)),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "page", value: String(page))
+            ])
+            sheets += results(json, "timesheets")
+            let supplemental = (json["supplemental_data"] as? [String: Any])?["jobcodes"] as? [String: Any] ?? [:]
+            for value in supplemental.values {
+                if let j = value as? [String: Any], let id = int(j["id"]) {
+                    jobs[id] = (j["name"] as? String ?? "Job \(id)", int(j["parent_id"]) ?? 0)
+                }
+            }
+            more = json["more"] as? Bool ?? false
+            page += 1
+        }
+        func path(_ id: Int) -> String {
+            var parts: [String] = []
+            var cursor = id
+            var steps = 0
+            while let node = jobs[cursor], steps < 6 {
+                parts.insert(node.name, at: 0)
+                cursor = node.parent
+                steps += 1
+            }
+            return parts.isEmpty ? "Job \(id)" : parts.joined(separator: " \u{203A} ")
+        }
+        var entries: [HistoryEntry] = []
+        for t in sheets {
+            guard let id = int(t["id"]) else { continue }
+            let start = (t["start"] as? String).flatMap(QBTime.parseISO)
+            let end = (t["end"] as? String).flatMap(QBTime.parseISO)
+            let day = (t["date"] as? String).flatMap { df.date(from: $0) } ?? start ?? Date()
+            var seconds = int(t["duration"]) ?? 0
+            if end == nil, let start { seconds = max(seconds, Int(Date().timeIntervalSince(start))) }
+            var cf: [String: String] = [:]
+            for (k, v) in (t["customfields"] as? [String: Any]) ?? [:] {
+                if let s = v as? String, !s.isEmpty { cf[k] = s } else if let n = v as? NSNumber { cf[k] = n.stringValue }
+            }
+            entries.append(HistoryEntry(id: id, day: day, start: start, end: end, seconds: seconds,
+                                        jobPath: path(int(t["jobcode_id"]) ?? 0),
+                                        notes: t["notes"] as? String ?? "", customfields: cf,
+                                        manual: (t["type"] as? String) == "manual"))
+        }
+        return entries.sorted { ($0.start ?? $0.day) > ($1.start ?? $1.day) }
+    }
+
     /// Everyone active on the account that this signed-in manager can see.
     func activeUsers() async throws -> [TeamMember] {
         var members: [TeamMember] = []

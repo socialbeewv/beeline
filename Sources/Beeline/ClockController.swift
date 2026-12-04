@@ -495,6 +495,22 @@ final class ClockController: ObservableObject {
         log.append([QBTime.iso(Date()), "away_removed", cur.name, QBTime.iso(from) + " to " + QBTime.iso(to), error == nil ? "ok" : "failed"])
     }
 
+    /// One person's timesheet history (managers and admins only), with the service item filled in.
+    func history(userId: Int, from: Date, to: Date) async throws -> [HistoryRow] {
+        await ensureFresh()
+        guard let qb, isManager || userId == self.userId else { return [] }
+        let fieldKey = serviceField.map { String($0.id) }
+        return try await qb.timesheets(userId: userId, from: from, to: to).map { e -> HistoryRow in
+            let parts = e.jobPath.components(separatedBy: " \u{203A} ")
+            return HistoryRow(id: e.id, day: e.day, start: e.start, end: e.end, seconds: e.seconds,
+                              client: parts.first ?? e.jobPath,
+                              subJob: parts.count > 1 ? parts.dropFirst().joined(separator: " \u{203A} ") : nil,
+                              serviceItem: fieldKey.flatMap { e.customfields[$0] },
+                              notes: ClockController.parse(e.notes).text,
+                              manual: e.manual)
+        }
+    }
+
     /// Live status for everyone this manager can see in QuickBooks Time.
     func teamSnapshot() async throws -> [TeamRow] {
         await ensureFresh()

@@ -13,6 +13,204 @@ struct TeamRow: Identifiable {
     let notes: String
 }
 
+/// One past (or current) timesheet in a person's history.
+struct HistoryRow: Identifiable {
+    let id: Int
+    let day: Date
+    let start: Date?
+    let end: Date?
+    let seconds: Int
+    let client: String
+    let subJob: String?
+    let serviceItem: String?
+    let notes: String
+    let manual: Bool
+}
+
+enum HistoryRange: String, CaseIterable, Identifiable {
+    case today = "Today", yesterday = "Yesterday", thisWeek = "This week", lastWeek = "Last week", last30 = "Last 30 days"
+    var id: String { rawValue }
+
+    var dates: (from: Date, to: Date) {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        switch self {
+        case .today: return (today, today)
+        case .yesterday:
+            let y = cal.date(byAdding: .day, value: -1, to: today) ?? today
+            return (y, y)
+        case .thisWeek:
+            let start = cal.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+            return (start, today)
+        case .lastWeek:
+            let thisStart = cal.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+            let start = cal.date(byAdding: .day, value: -7, to: thisStart) ?? thisStart
+            let end = cal.date(byAdding: .day, value: -1, to: thisStart) ?? thisStart
+            return (start, end)
+        case .last30: return (cal.date(byAdding: .day, value: -29, to: today) ?? today, today)
+        }
+    }
+}
+
+func hoursText(_ seconds: Int) -> String {
+    let m = seconds / 60
+    return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(m)m"
+}
+
+/// One person's history: totals by client and service item, then every timesheet by day.
+struct HistoryView: View {
+    let name: String
+    let load: (Date, Date) async throws -> [HistoryRow]
+    let onClose: () -> Void
+
+    @State private var range: HistoryRange = .thisWeek
+    @State private var rows: [HistoryRow] = []
+    @State private var loading = false
+    @State private var error: String?
+
+    private var total: Int { rows.reduce(0) { $0 + $1.seconds } }
+
+    private func totals(_ key: (HistoryRow) -> String) -> [(String, Int)] {
+        var map: [String: Int] = [:]
+        for r in rows { map[key(r), default: 0] += r.seconds }
+        return map.sorted { $0.value > $1.value }.map { ($0.key, $0.value) }
+    }
+
+    private struct DayGroup: Identifiable {
+        let day: Date
+        let entries: [HistoryRow]
+        var id: Date { day }
+    }
+
+    private var days: [DayGroup] {
+        let cal = Calendar.current
+        let groups = Dictionary(grouping: rows) { cal.startOfDay(for: $0.day) }
+        return groups.keys.sorted(by: >).map { DayGroup(day: $0, entries: groups[$0] ?? []) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.system(size: 18, weight: .bold))
+                    Text(loading ? "Loading\u{2026}" : "\(hoursText(total)) total \u{00B7} \(rows.count) timesheets")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("", selection: $range) {
+                    ForEach(HistoryRange.allCases) { r in Text(r.rawValue).tag(r) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 430)
+                Button("Done", action: onClose).keyboardShortcut(.cancelAction)
+            }
+            if let error {
+                Text(error).font(.system(size: 12)).foregroundStyle(.red)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !rows.isEmpty {
+                        HStack(alignment: .top, spacing: 14) {
+                            totalsBox(title: "By client", items: totals { $0.client })
+                            totalsBox(title: "By service item", items: totals { $0.serviceItem ?? "No service item" })
+                        }
+                    } else if !loading {
+                        Text("No time recorded \(range.rawValue.lowercased()).")
+                            .foregroundStyle(.secondary).padding(.vertical, 30).frame(maxWidth: .infinity)
+                    }
+                    ForEach(days) { group in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(dayText(group.day)).font(.system(size: 13, weight: .semibold))
+                                Spacer()
+                                Text(hoursText(group.entries.reduce(0) { $0 + $1.seconds }))
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(beeGold)
+                            }
+                            ForEach(group.entries) { e in entryRow(e) }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 760, height: 560)
+        .tint(beeGold)
+        .task(id: range) { await reload() }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        let d = range.dates
+        do {
+            rows = try await load(d.from, d.to)
+            error = nil
+        } catch {
+            rows = []
+            self.error = "Couldn't load history: \(error.localizedDescription)"
+        }
+    }
+
+    private func totalsBox(title: String, items: [(String, Int)]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+            ForEach(Array(items.prefix(8).enumerated()), id: \.offset) { _, item in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(item.0).font(.system(size: 12)).lineLimit(1)
+                        Spacer()
+                        Text(hoursText(item.1)).font(.system(size: 12, weight: .semibold))
+                    }
+                    GeometryReader { geo in
+                        RoundedRectangle(cornerRadius: 2).fill(beeGold.opacity(0.7))
+                            .frame(width: total > 0 ? geo.size.width * CGFloat(item.1) / CGFloat(total) : 0, height: 4)
+                    }
+                    .frame(height: 4)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+    }
+
+    private func entryRow(_ e: HistoryRow) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(timeRange(e)).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+                .frame(width: 150, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text([e.client, e.subJob].compactMap { $0 }.joined(separator: " \u{203A} "))
+                    .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                if let s = e.serviceItem {
+                    Text(s).font(.system(size: 11)).foregroundStyle(beeGold)
+                }
+                if !e.notes.isEmpty {
+                    Text(e.notes).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
+            Spacer()
+            Text(hoursText(e.seconds)).font(.system(size: 12, weight: .semibold))
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+    }
+
+    private func timeRange(_ e: HistoryRow) -> String {
+        if e.manual { return "Manual entry" }
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        let s = e.start.map { f.string(from: $0) } ?? "?"
+        let en = e.end.map { f.string(from: $0) } ?? "now"
+        return "\(s) \u{2013} \(en)"
+    }
+
+    private func dayText(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "EEEE, MMM d"
+        return f.string(from: d)
+    }
+}
+
 /// Loads and refreshes the Team view (managers and admins only, as set in QuickBooks Time).
 @MainActor
 final class TeamController: ObservableObject {
@@ -25,6 +223,10 @@ final class TeamController: ObservableObject {
     private var timer: Timer?
 
     init(clock: ClockController) { self.clock = clock }
+
+    func history(userId: Int, from: Date, to: Date) async throws -> [HistoryRow] {
+        try await clock.history(userId: userId, from: from, to: to)
+    }
 
     func refresh() async {
         guard !loading else { return }
@@ -125,6 +327,7 @@ struct TeamCard: View {
 struct TeamView: View {
     @ObservedObject var team: TeamController
     @State private var query = ""
+    @State private var selected: TeamRow?
 
     private var shown: [TeamRow] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -169,16 +372,26 @@ struct TeamView: View {
                         .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(40)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
-                        ForEach(shown) { row in TeamCard(row: row) }
+                        ForEach(shown) { row in
+                            TeamCard(row: row)
+                                .contentShape(Rectangle())
+                                .onTapGesture { selected = row }
+                                .help("Click to see \(row.name)'s history")
+                        }
                     }
                 }
             }
-            Text("Shows what each person is clocked into in QuickBooks Time. Beeline never shows anyone's screen or window titles.")
+            Text("Click a person to see their history. Shows what each person is clocked into in QuickBooks Time, never their screen or window titles.")
                 .font(.system(size: 10.5)).foregroundStyle(.tertiary)
         }
         .padding(18)
         .frame(minWidth: 680, minHeight: 480)
         .tint(beeGold)
+        .sheet(item: $selected) { row in
+            HistoryView(name: row.name,
+                        load: { from, to in try await team.history(userId: row.id, from: from, to: to) },
+                        onClose: { selected = nil })
+        }
     }
 
     private var summary: String {

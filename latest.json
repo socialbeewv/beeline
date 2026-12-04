@@ -1,7 +1,7 @@
 {
-  "version": "0.9",
-  "build": 13,
+  "version": "0.9.1",
+  "build": 14,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Team view for admins and managers (gold B menu > Team view): see what everyone is clocked into, their service item, time on the clock and notes, live. Roles come from QuickBooks Time permissions."
+  "notes": "Team view: click anyone to see their history (today, yesterday, this week, last week or last 30 days), with totals by client and service item and every timesheet with times and notes."
 }
