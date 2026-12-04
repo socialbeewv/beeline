@@ -7,6 +7,7 @@ struct PreferencesView: View {
     @ObservedObject var auth: AuthController
     @ObservedObject var updater: Updater
     @ObservedObject var widgetSettings = WidgetSettings.shared
+    @ObservedObject var reminders = ReminderSettings.shared
 
     let onSignIn: () -> Void
     let onUseToken: (String) -> Void
@@ -23,6 +24,12 @@ struct PreferencesView: View {
     @State private var showToken = false
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var widgetShown = true
+
+    private func minutesBinding(_ key: ReferenceWritableKeyPath<ReminderSettings, Int>) -> Binding<Date> {
+        Binding(
+            get: { ReminderSettings.date(fromMinutes: reminders[keyPath: key]) },
+            set: { reminders[keyPath: key] = ReminderSettings.minutes(from: $0) })
+    }
 
     var body: some View {
         Form {
@@ -82,6 +89,38 @@ struct PreferencesView: View {
                 if !AXIsProcessTrusted() {
                     Button("Allow Beeline to spot client switches\u{2026}", action: onOpenAccessibility)
                 }
+            }
+
+            Section("Reminders") {
+                Toggle("Remind me to clock in each morning", isOn: $reminders.morningEnabled)
+                if reminders.morningEnabled {
+                    DatePicker("Morning reminder time", selection: minutesBinding(\.morningMinutes), displayedComponents: .hourAndMinute)
+                }
+                Toggle("Ask me to clock in when I come back to my Mac in the morning", isOn: $reminders.wakeEnabled)
+                Toggle("Check in while I'm clocked in (\"Still on this client?\")", isOn: $reminders.checkInEnabled)
+                if reminders.checkInEnabled {
+                    Picker("Check in every", selection: $reminders.checkInMinutes) {
+                        Text("10 minutes").tag(10)
+                        Text("15 minutes").tag(15)
+                        Text("30 minutes").tag(30)
+                        Text("1 hour").tag(60)
+                        Text("2 hours").tag(120)
+                    }
+                }
+                Toggle("Remind me if I'm still clocked in at the end of the day", isOn: $reminders.endEnabled)
+                if reminders.endEnabled {
+                    DatePicker("End-of-day time", selection: minutesBinding(\.endMinutes), displayedComponents: .hourAndMinute)
+                }
+                Toggle("Ask about time away from my Mac", isOn: $reminders.awayEnabled)
+                if reminders.awayEnabled {
+                    Picker("Ask after I've been away", selection: $reminders.awayMinutes) {
+                        Text("5 minutes").tag(5)
+                        Text("10 minutes").tag(10)
+                        Text("15 minutes").tag(15)
+                        Text("30 minutes").tag(30)
+                    }
+                }
+                Toggle("Weekdays only (morning reminders)", isOn: $reminders.weekdaysOnly)
             }
 
             Section("Widget") {

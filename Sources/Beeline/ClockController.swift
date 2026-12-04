@@ -45,6 +45,8 @@ final class ClockController: ObservableObject {
         Set(UserDefaults.standard.stringArray(forKey: "hiddenClients") ?? [])
 
     var onChange: (() -> Void)?
+    /// Bumped to ask the widget to open its client picker (from a reminder card).
+    @Published var pickerRequest = 0
     var taskTypes: [String] = BeelineConfig.defaultTasks
 
     private var qb: QBTime?
@@ -475,6 +477,18 @@ final class ClockController: ObservableObject {
             retryAction = { [weak self] in await self?.clockOut(at: at) }
         }
         onChange?()
+    }
+
+    /// Takes a stretch of time off the clock: clocks out at `from`, then back in to the same client and
+    /// service item at `to`.
+    func removeGap(from: Date, to: Date) async {
+        guard let cur = current else { return }
+        let item = serviceItem
+        let keepTask = task
+        await clockOut(at: from)
+        guard current == nil, error == nil else { return }
+        await switchTo(cur, task: keepTask, at: to, serviceItem: item)
+        log.append([QBTime.iso(Date()), "away_removed", cur.name, QBTime.iso(from) + " to " + QBTime.iso(to), error == nil ? "ok" : "failed"])
     }
 
     func retry() async {

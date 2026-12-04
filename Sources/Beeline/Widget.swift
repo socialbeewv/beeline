@@ -192,6 +192,12 @@ struct WidgetView: View {
             .help("Drag to resize")
         }
         .onHover { onHover($0) }
+        .onChange(of: clock.pickerRequest) { _ in
+            picking = true
+            query = ""
+            showHidden = false
+            Task { @MainActor in try? await Task.sleep(nanoseconds: 80_000_000); searchFocused = true }
+        }
         .tint(beeGold)
     }
 

@@ -16,6 +16,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let updater = Updater()
     private let auth = AuthController()
     private let preferences = PreferencesController()
+    private let notice = NoticeController()
+    private var reminderTimer: Timer?
+    private lazy var reminders = Reminders(
+        clock: clock, notice: notice,
+        openPicker: { [weak self] in
+            guard let self else { return }
+            if !self.widget.isShowing { self.toggleWidget() }
+            self.clock.pickerRequest += 1
+        },
+        isBusyElsewhere: { [weak self] in self?.prompt.isShowing ?? false })
     private var updateTimer: Timer?
     private var detectTimer: Timer?
     private var syncTimer: Timer?
@@ -93,6 +103,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncTimer = Timer.scheduledTimer(timeInterval: 60, target: self, selector: #selector(syncFired),
                                          userInfo: nil, repeats: true)
 
+        reminderTimer = Timer.scheduledTimer(timeInterval: 30, target: self, selector: #selector(reminderFired),
+                                             userInfo: nil, repeats: true)
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(self, selector: #selector(macWentAway(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+        ws.addObserver(self, selector: #selector(macWentAway(_:)), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(macWentAway(_:)), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        dnc.addObserver(self, selector: #selector(macCameBack(_:)), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+
         updateTimer = Timer.scheduledTimer(timeInterval: 6 * 3600, target: self, selector: #selector(updateCheckFired),
                                            userInfo: nil, repeats: true)
 
@@ -110,6 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !self.clock.isConnected { self.openPreferences() }
         }
     }
+
+    @objc private func reminderFired() { reminders.tick() }
+    @objc private func macWentAway(_ n: Notification) { reminders.awayBegan(at: Date()) }
+    @objc private func macCameBack(_ n: Notification) { reminders.awayEnded() }
 
     @objc private func updateCheckFired() { Task { await updater.check(userInitiated: false) } }
 
@@ -174,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if clock.current?.key != lastCurrentKey {
             lastCurrentKey = clock.current?.key
+            reminders.noteSwitch()
             suppressed = nil
             candidate = nil
         }
@@ -217,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if idleStart == nil {
                 let start = Date().addingTimeInterval(-idleSeconds)
                 idleStart = start
+                reminders.awayBegan(at: start)
                 activityLog.append([iso.string(from: start), "AWAY START", "", "", "", "", "", ""])
             }
             updateTitle()
@@ -226,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let minutes = Int(Date().timeIntervalSince(start) / 60)
             activityLog.append([iso.string(from: Date()), "AWAY END", "away \(minutes) min", "", "", "", "", ""])
             idleStart = nil
+            reminders.awayEnded()
             updateTitle()
         }
 
