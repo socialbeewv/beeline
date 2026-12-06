@@ -1,0 +1,11 @@
+name: Feature idea
+description: Suggest something Beeline should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: Describe the idea and the problem it solves.
+    validations:
+      required: true

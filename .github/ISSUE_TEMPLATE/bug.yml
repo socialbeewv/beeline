@@ -1,0 +1,19 @@
+name: Something's not working
+description: Report a Beeline problem
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Beeline version
+      description: Click the gold B in your menu bar. The version is in Preferences under Updates.
+      placeholder: "0.9.1"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. Screenshots help. Please leave out client names.
+    validations:
+      required: true
