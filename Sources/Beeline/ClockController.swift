@@ -510,17 +510,109 @@ final class ClockController: ObservableObject {
         return s
     }
 
-    /// Moves the start of the current timesheet, e.g. you arrived at 7:30 but clocked in at 7:47.
-    /// If the timesheet began with a switch, the previous timesheet's end moves with it, so the
-    /// two never overlap and no gap opens up.
+    /// A start-time change and what it does to earlier timesheets.
+    struct StartFix {
+        let old: Date
+        let start: Date
+        /// Earlier timesheets that now end at the new start.
+        let trims: [(id: Int, oldEnd: Date, cf: [String: String])]
+        /// Earlier timesheets fully covered by the new start (they're removed).
+        let removals: [QBTime.HistoryEntry]
+        /// Moving later: the previous timesheet stretches up to the new start.
+        let stretch: (id: Int, cf: [String: String])?
+        let summary: String
+    }
+
+    /// A change waiting for the person to confirm (shown in the widget).
+    @Published var startFixToConfirm: StartFix?
+
+    /// Moves the start of the current timesheet, e.g. you arrived at 7:30 but clocked in at 7:47,
+    /// or you forgot to switch when a meeting started. Earlier timesheets that overlap the new start
+    /// are shortened (or removed if fully covered) so nothing overlaps. Anything beyond the one
+    /// timesheet right before is shown for confirmation first.
     func adjustStart(to requested: Date) async {
         guard let old = since else { return }
         let start = min(requested, Date().addingTimeInterval(-60))
         guard abs(start.timeIntervalSince(old)) >= 30 else { return }
+        startFixToConfirm = nil
         await ensureFresh()
-        guard let qb, let userId, let open = openTimesheetId else {
+        guard let qb, let userId, openTimesheetId != nil else {
             since = start
             log.append([QBTime.iso(Date()), "local_adjust_start", current?.name ?? "", QBTime.iso(start), "ok"])
+            onChange?()
+            return
+        }
+        let open = openTimesheetId
+        busy = true
+        let from = Calendar.current.date(byAdding: .day, value: -1, to: Calendar.current.startOfDay(for: min(start, old))) ?? start
+        let earlier: [QBTime.HistoryEntry]
+        do {
+            earlier = try await qb.timesheets(userId: userId, from: from, to: old)
+        } catch {
+            busy = false
+            self.error = "Couldn't read your earlier timesheets: \(error.localizedDescription)"
+            onChange?()
+            return
+        }
+        busy = false
+        let finished = earlier.filter { $0.id != open && !$0.manual && $0.start != nil && $0.end != nil }
+
+        func itemCF(_ e: QBTime.HistoryEntry) -> [String: String] {
+            guard let field = serviceField, let item = e.customfields[String(field.id)] else { return [:] }
+            return [String(field.id): item]
+        }
+        func name(_ e: QBTime.HistoryEntry) -> String {
+            e.jobPath.components(separatedBy: " \u{203A} ").first ?? e.jobPath
+        }
+        let t = ClockController.clockText
+        var lines = ["\(current?.client ?? "This timesheet") will start at \(t(start)) instead of \(t(old))."]
+        var trims: [(id: Int, oldEnd: Date, cf: [String: String])] = []
+        var removals: [QBTime.HistoryEntry] = []
+        var stretch: (id: Int, cf: [String: String])?
+        var needsConfirm = false
+
+        if start < old {
+            let overlapping = finished.filter { $0.end! > start.addingTimeInterval(1) && $0.start! < old }
+            for e in overlapping.sorted(by: { $0.start! < $1.start! }) {
+                if e.start! >= start.addingTimeInterval(-30) {
+                    removals.append(e)
+                    lines.append("Removes \(name(e)), \(t(e.start!))\u{2013}\(t(e.end!)).")
+                    needsConfirm = true
+                } else {
+                    trims.append((id: e.id, oldEnd: e.end!, cf: itemCF(e)))
+                    lines.append("\(name(e)) ends at \(t(start)) instead of \(t(e.end!)).")
+                    if abs(e.end!.timeIntervalSince(old)) > 90 { needsConfirm = true }
+                }
+            }
+            if trims.count > 1 { needsConfirm = true }
+        } else if let prev = finished.first(where: { abs($0.end!.timeIntervalSince(old)) <= 90 }) {
+            stretch = (id: prev.id, cf: itemCF(prev))
+        }
+
+        let fix = StartFix(old: old, start: start, trims: trims, removals: removals, stretch: stretch,
+                           summary: lines.joined(separator: "\n"))
+        if needsConfirm {
+            startFixToConfirm = fix
+            onChange?()
+        } else {
+            await apply(fix)
+        }
+    }
+
+    func confirmStartFix() async {
+        guard let fix = startFixToConfirm else { return }
+        startFixToConfirm = nil
+        await apply(fix)
+    }
+
+    func cancelStartFix() {
+        startFixToConfirm = nil
+        onChange?()
+    }
+
+    private func apply(_ fix: StartFix) async {
+        guard let qb, let userId, let open = openTimesheetId, since == fix.old else {
+            error = "Your timesheet changed while this was open. Try again."
             onChange?()
             return
         }
@@ -528,50 +620,40 @@ final class ClockController: ObservableObject {
         defer { busy = false }
         var cf: [String: String] = [:]
         if let field = serviceField, let item = serviceItem { cf[String(field.id)] = item }
-
-        // The timesheet that ended right when this one started (the client you switched from).
-        let earlier = (try? await qb.timesheets(userId: userId,
-                                                from: Calendar.current.date(byAdding: .day, value: -1, to: old) ?? old,
-                                                to: old)) ?? []
-        let previous = earlier.first { e in
-            e.id != open && e.end.map { abs($0.timeIntervalSince(old)) <= 90 } == true
-        }
-        if let previous, let prevStart = previous.start, start <= prevStart.addingTimeInterval(60) {
-            error = "That's before your previous timesheet started at \(ClockController.clockText(prevStart)). Pick a later time."
-            onChange?()
-            return
-        }
-        let prevCF: [String: String] = previous.map { p -> [String: String] in
-            guard let field = serviceField, let item = p.customfields[String(field.id)] else { return [:] }
-            return [String(field.id): item]
-        } ?? [:]
-
+        var removed: [QBTime.HistoryEntry] = []
+        var trimmed: [(id: Int, oldEnd: Date, cf: [String: String])] = []
         do {
-            if let previous, start < old {
-                // Earlier: shorten the previous timesheet first so the two don't overlap.
-                try await qb.updateEnd(timesheetId: previous.id, end: start, customfields: prevCF)
-                do {
-                    try await moveOpenStart(qb: qb, userId: userId, open: open, from: old, to: start, customfields: cf)
-                } catch {
-                    try? await qb.updateEnd(timesheetId: previous.id, end: old, customfields: prevCF)   // put it back
-                    throw error
-                }
-            } else {
-                try await moveOpenStart(qb: qb, userId: userId, open: open, from: old, to: start, customfields: cf)
-                if let previous {
-                    // Later: stretch the previous timesheet up to the new switch time.
-                    try? await qb.updateEnd(timesheetId: previous.id, end: start, customfields: prevCF)
-                }
+            for e in fix.removals {
+                try await qb.deleteTimesheet(id: e.id)
+                removed.append(e)
             }
-            since = start
+            for tr in fix.trims {
+                try await qb.updateEnd(timesheetId: tr.id, end: fix.start, customfields: tr.cf)
+                trimmed.append(tr)
+            }
+            try await moveOpenStart(qb: qb, userId: userId, open: open, from: fix.old, to: fix.start, customfields: cf)
+            if let st = fix.stretch {
+                try? await qb.updateEnd(timesheetId: st.id, end: fix.start, customfields: st.cf)
+            }
+            since = fix.start
             error = nil
             retryAction = nil
             log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "",
-                         QBTime.iso(old) + " -> " + QBTime.iso(start) + (previous != nil ? " (previous moved too)" : ""), "ok"])
+                         QBTime.iso(fix.old) + " -> " + QBTime.iso(fix.start) +
+                         " (trimmed \(trimmed.count), removed \(removed.count))", "ok"])
         } catch {
+            // Put earlier timesheets back the way they were.
+            for tr in trimmed { try? await qb.updateEnd(timesheetId: tr.id, end: tr.oldEnd, customfields: tr.cf) }
+            for e in removed {
+                if let s = e.start, let en = e.end, e.jobcodeId != 0 {
+                    let keep = serviceField.flatMap { f in e.customfields[String(f.id)].map { [String(f.id): $0] } } ?? [:]
+                    try? await qb.createTimesheet(userId: userId, jobcodeId: e.jobcodeId, start: s, end: en,
+                                                  notes: e.notes, customfields: keep)
+                }
+            }
             let msg = error.localizedDescription
-            self.error = "QuickBooks didn't accept \(ClockController.clockText(start)) (\(msg)). Try a later time."
-            log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(start), "failed: \(msg)"])
+            self.error = "QuickBooks didn't accept \(ClockController.clockText(fix.start)) (\(msg)). Nothing was changed."
+            log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(fix.start), "failed: \(msg)"])
         }
         onChange?()
     }

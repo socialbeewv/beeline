@@ -163,6 +163,7 @@ struct WidgetView: View {
         VStack(alignment: .leading, spacing: 8) {
             header
             if editingStart && clock.since != nil { startRow }
+            if let fix = clock.startFixToConfirm { confirmFixRow(fix) }
             if clock.pendingSwitch != nil
                 || (clock.current != nil && (clock.serviceField != nil || !clock.siblingOptions.isEmpty)) {
                 serviceRow
@@ -322,6 +323,26 @@ struct WidgetView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(beeGold.opacity(0.18)))
+    }
+
+    /// "Here's what will change" before Beeline shortens or removes earlier timesheets.
+    private func confirmFixRow(_ fix: ClockController.StartFix) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Check this change").font(.system(size: 12, weight: .semibold))
+            Text(fix.summary).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button("Save changes") { Task { await clock.confirmStartFix() } }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(clock.busy)
+                Button("Cancel") { clock.cancelStartFix() }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 7).fill(beeGold.opacity(0.18)))
     }
 

@@ -1,7 +1,7 @@
 {
-  "version": "0.10.2",
-  "build": 17,
+  "version": "0.10.3",
+  "build": 18,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Start-time fixes: type the time (like 11:50) or tap -5m/-15m/-30m, and Beeline checks QuickBooks actually saved it."
+  "notes": "Forgot to switch? Move your start time back and Beeline shortens (or removes) the earlier timesheets it overlaps, showing you the changes before saving."
 }

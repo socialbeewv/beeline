@@ -148,6 +148,7 @@ struct QBTime {
         let notes: String
         let customfields: [String: String]
         let manual: Bool
+        var jobcodeId: Int = 0
     }
 
     /// One person's timesheets between two dates (inclusive), newest first.
@@ -202,7 +203,8 @@ struct QBTime {
             entries.append(HistoryEntry(id: id, day: day, start: start, end: end, seconds: seconds,
                                         jobPath: path(int(t["jobcode_id"]) ?? 0),
                                         notes: t["notes"] as? String ?? "", customfields: cf,
-                                        manual: (t["type"] as? String) == "manual"))
+                                        manual: (t["type"] as? String) == "manual",
+                                        jobcodeId: int(t["jobcode_id"]) ?? 0))
         }
         return entries.sorted { ($0.start ?? $0.day) > ($1.start ?? $1.day) }
     }
@@ -427,6 +429,18 @@ struct QBTime {
         var payload: [String: Any] = ["id": timesheetId, "start": QBTime.iso(start), "end": ""]
         if !customfields.isEmpty { payload["customfields"] = customfields }
         let json = try await call("PUT", "timesheets", body: ["data": [payload]])
+        _ = try checkItem(results(json, "timesheets").first)
+    }
+
+    /// Adds a finished timesheet (used only to put back one Beeline removed, if a time fix fails).
+    func createTimesheet(userId: Int, jobcodeId: Int, start: Date, end: Date, notes: String,
+                         customfields: [String: String] = [:]) async throws {
+        var payload: [String: Any] = [
+            "user_id": userId, "jobcode_id": jobcodeId, "type": "regular",
+            "start": QBTime.iso(start), "end": QBTime.iso(end), "notes": notes
+        ]
+        if !customfields.isEmpty { payload["customfields"] = customfields }
+        let json = try await call("POST", "timesheets", body: ["data": [payload]])
         _ = try checkItem(results(json, "timesheets").first)
     }
 
