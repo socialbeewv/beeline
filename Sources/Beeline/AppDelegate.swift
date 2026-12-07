@@ -430,6 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if clock.isManager {
             add(menu, "Team view\u{2026}", #selector(openTeam))
         }
+        add(menu, "Time report\u{2026}", #selector(openReport))
         menu.addItem(.separator())
 
         if let s = last {
@@ -486,6 +487,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func clockOutNow() { Task { await clock.clockOut() } }
 
     @objc private func openTeam() { teamWindow.show() }
+
+    /// Opens the printable time report (the Beeline web app) in the default browser.
+    @objc private func openReport() {
+        guard let base = AuthRelay.baseURL,
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/app/#report") else { return }
+        NSWorkspace.shared.open(url)
+    }
 
     @objc private func checkUpdates() { Task { await updater.check(userInitiated: true) } }
 

@@ -823,6 +823,7 @@ async function start() {
   }
   S.starting = false;
   render();
+  if (S.user && location.hash === "#report") openReport();
   clearInterval(tickTimer);
   tickTimer = setInterval(() => { tick(); refresh(false); }, 30000);
 }

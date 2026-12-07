@@ -1,7 +1,7 @@
 {
-  "version": "0.10.3",
-  "build": 18,
+  "version": "0.10.4",
+  "build": 19,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Forgot to switch? Move your start time back and Beeline shortens (or removes) the earlier timesheets it overlaps, showing you the changes before saving."
+  "notes": "New: Time report\u2026 in the menu opens a printable report for you (or anyone, for managers)."
 }
