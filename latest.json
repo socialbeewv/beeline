@@ -1,7 +1,7 @@
 {
-  "version": "0.10.1",
-  "build": 16,
+  "version": "0.10.2",
+  "build": 17,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Fixes changing the start time after a switch: the client you switched from now ends at the new time too, so QuickBooks accepts it."
+  "notes": "Start-time fixes: type the time (like 11:50) or tap -5m/-15m/-30m, and Beeline checks QuickBooks actually saved it."
 }

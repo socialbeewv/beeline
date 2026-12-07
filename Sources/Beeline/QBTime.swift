@@ -430,6 +430,12 @@ struct QBTime {
         _ = try checkItem(results(json, "timesheets").first)
     }
 
+    /// Deletes one timesheet (used only to re-create the current one at a corrected start time).
+    func deleteTimesheet(id: Int) async throws {
+        let json = try await call("DELETE", "timesheets", query: [URLQueryItem(name: "ids", value: String(id))])
+        if let first = results(json, "timesheets").first { _ = try checkItem(first) }
+    }
+
     /// Moves the end time of a finished timesheet (the other side of a switch).
     func updateEnd(timesheetId: Int, end: Date, customfields: [String: String] = [:]) async throws {
         var payload: [String: Any] = ["id": timesheetId, "end": QBTime.iso(end)]

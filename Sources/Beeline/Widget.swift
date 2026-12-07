@@ -135,7 +135,10 @@ struct WidgetView: View {
     @State private var query = ""
     @State private var showHidden = false
     @State private var editingStart = false
-    @State private var startDraft = Date()
+    @State private var startText = ""
+    @State private var startProblem: String?
+    @State private var pickerText = ""
+    @State private var pickerProblem: String?
     @FocusState private var searchFocused: Bool
     @FocusState private var notesFocused: Bool
 
@@ -226,7 +229,8 @@ struct WidgetView: View {
                     Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
                 } else if let s = clock.since {
                     Button {
-                        startDraft = s
+                        startText = timeText(s)
+                        startProblem = nil
                         editingStart.toggle()
                     } label: {
                         TimelineView(.periodic(from: .now, by: 15)) { _ in
@@ -289,29 +293,52 @@ struct WidgetView: View {
     // MARK: Start time fix (e.g. you got in at 7:30 but clocked in at 7:47)
 
     private var startRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "clock.arrow.circlepath").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
-            Text("Started at").font(.system(size: 12))
-            DatePicker("", selection: $startDraft, in: earliestStart...Date(), displayedComponents: .hourAndMinute)
-                .labelsHidden()
-                .datePickerStyle(.field)
-                .fixedSize()
-            Spacer(minLength: 4)
-            Button("Save") {
-                editingStart = false
-                let chosen = startDraft
-                Task { await clock.adjustStart(to: chosen) }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+                Text("Started at").font(.system(size: 12))
+                TextField("11:50 AM", text: $startText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .frame(width: 80)
+                    .onSubmit { saveStart() }
+                ForEach([5, 15, 30], id: \.self) { m in
+                    Button("\u{2212}\(m)m") { startText = nudged(startText, minutes: m, earliest: earliestStart) }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                }
+                Spacer(minLength: 4)
+                Button("Save") { saveStart() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(clock.busy)
+                Button("Cancel") { editingStart = false }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(clock.busy)
-            Button("Cancel") { editingStart = false }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11))
+            if let p = startProblem {
+                Text(p).font(.system(size: 11)).foregroundStyle(.red).padding(.leading, 22)
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 7).fill(beeGold.opacity(0.18)))
+    }
+
+    private func saveStart() {
+        guard let d = ClockController.parseTime(startText, earliest: earliestStart) else {
+            startProblem = "Type a time that's already passed today, like 11:50 or 7:30a."
+            return
+        }
+        startProblem = nil
+        editingStart = false
+        Task { await clock.adjustStart(to: d) }
+    }
+
+    /// Moves a typed time back by some minutes (starting from now if the box can't be read).
+    private func nudged(_ text: String, minutes: Int, earliest: Date) -> String {
+        let base = ClockController.parseTime(text, earliest: .distantPast) ?? Date()
+        return timeText(max(earliest, base.addingTimeInterval(Double(-minutes * 60))))
     }
 
     /// The earliest time someone can move a start to: the start of the day the timesheet began.
@@ -455,41 +482,77 @@ struct WidgetView: View {
         }
     }
 
+    /// Earliest allowed time in the picker: after the current timesheet began (for a switch), else today.
+    private var pickerEarliest: Date {
+        min(clock.since.map { $0.addingTimeInterval(60) } ?? Calendar.current.startOfDay(for: Date()),
+            Date().addingTimeInterval(-60))
+    }
+
     /// "Clock in from: Now / 7:30 AM", so a late clock-in can start at the real time.
     private var pickerStartRow: some View {
-        let lower = min(clock.since.map { $0.addingTimeInterval(60) } ?? Calendar.current.startOfDay(for: Date()),
-                        Date().addingTimeInterval(-60))
-        return HStack(spacing: 6) {
-            Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
-            Text(clock.current == nil ? "Clock in from" : "Switched at").font(.system(size: 12))
-            if clock.clockInStart == nil {
-                Text("Now").font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Button("Earlier\u{2026}") {
-                    clock.clockInStart = max(lower, Date().addingTimeInterval(-15 * 60))
-                }
-                .buttonStyle(.borderless)
-                .font(.system(size: 11))
-            } else {
-                DatePicker("", selection: Binding(get: { clock.clockInStart ?? Date() },
-                                                  set: { clock.clockInStart = $0 }),
-                           in: lower...Date(), displayedComponents: .hourAndMinute)
-                    .labelsHidden()
-                    .datePickerStyle(.field)
-                    .fixedSize()
-                Spacer()
-                Button("Now") { clock.clockInStart = nil }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(clock.current == nil ? "Clock in from" : "Switched at").font(.system(size: 12))
+                if clock.clockInStart == nil {
+                    Text("Now").font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Button("Earlier\u{2026}") {
+                        let d = max(pickerEarliest, Date().addingTimeInterval(-15 * 60))
+                        clock.clockInStart = d
+                        pickerText = timeText(d)
+                        pickerProblem = nil
+                    }
                     .buttonStyle(.borderless)
                     .font(.system(size: 11))
+                } else {
+                    TextField("11:50 AM", text: $pickerText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .frame(width: 80)
+                        .onSubmit { _ = commitPickerTime() }
+                    ForEach([5, 15, 30], id: \.self) { m in
+                        Button("\u{2212}\(m)m") {
+                            pickerText = nudged(pickerText, minutes: m, earliest: pickerEarliest)
+                            _ = commitPickerTime()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                    }
+                    Spacer()
+                    Button("Now") { clock.clockInStart = nil; pickerProblem = nil }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                }
+            }
+            if let p = pickerProblem {
+                Text(p).font(.system(size: 11)).foregroundStyle(.red)
             }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 7)
             .fill(clock.clockInStart == nil ? Color.primary.opacity(0.06) : beeGold.opacity(0.18)))
+        .onAppear { if let d = clock.clockInStart { pickerText = timeText(d) } }
+        .onChange(of: clock.clockInStart) { d in if let d { pickerText = timeText(d) } }
+    }
+
+    /// Reads the typed picker time into the clock-in start. False if it can't be used.
+    private func commitPickerTime() -> Bool {
+        guard clock.clockInStart != nil else { return true }
+        guard let d = ClockController.parseTime(pickerText, earliest: pickerEarliest) else {
+            pickerProblem = clock.current == nil
+                ? "Type a time that's already passed today, like 7:30."
+                : "Type a time after your current timesheet started, like 11:50."
+            return false
+        }
+        pickerProblem = nil
+        clock.clockInStart = d
+        return true
     }
 
     private func choose(_ o: ClientOption) {
+        guard commitPickerTime() else { return }
         picking = false
         query = ""
         onPick(o)

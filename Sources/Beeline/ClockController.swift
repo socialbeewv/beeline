@@ -551,13 +551,13 @@ final class ClockController: ObservableObject {
                 // Earlier: shorten the previous timesheet first so the two don't overlap.
                 try await qb.updateEnd(timesheetId: previous.id, end: start, customfields: prevCF)
                 do {
-                    try await qb.updateStart(timesheetId: open, start: start, customfields: cf)
+                    try await moveOpenStart(qb: qb, userId: userId, open: open, from: old, to: start, customfields: cf)
                 } catch {
                     try? await qb.updateEnd(timesheetId: previous.id, end: old, customfields: prevCF)   // put it back
                     throw error
                 }
             } else {
-                try await qb.updateStart(timesheetId: open, start: start, customfields: cf)
+                try await moveOpenStart(qb: qb, userId: userId, open: open, from: old, to: start, customfields: cf)
                 if let previous {
                     // Later: stretch the previous timesheet up to the new switch time.
                     try? await qb.updateEnd(timesheetId: previous.id, end: start, customfields: prevCF)
@@ -570,12 +570,73 @@ final class ClockController: ObservableObject {
                          QBTime.iso(old) + " -> " + QBTime.iso(start) + (previous != nil ? " (previous moved too)" : ""), "ok"])
         } catch {
             let msg = error.localizedDescription
-            self.error = msg.lowercased().contains("expectation failed") || msg.lowercased().contains("overlap")
-                ? "QuickBooks didn't accept \(ClockController.clockText(start)). It overlaps another timesheet; pick a later time."
-                : "Start time not changed: \(msg)"
+            self.error = "QuickBooks didn't accept \(ClockController.clockText(start)) (\(msg)). Try a later time."
             log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(start), "failed: \(msg)"])
         }
         onChange?()
+    }
+
+    /// Changes the start of the open timesheet and checks QuickBooks really saved it. If QuickBooks
+    /// won't edit an on-the-clock timesheet, re-creates it at the new start with the same client,
+    /// service item and notes (and puts the original back if that fails).
+    private func moveOpenStart(qb: QBTime, userId: Int, open: Int, from old: Date, to start: Date,
+                               customfields cf: [String: String]) async throws {
+        var firstError: Error?
+        do {
+            try await qb.updateStart(timesheetId: open, start: start, customfields: cf)
+            if let check = try await qb.openTimesheet(userId: userId),
+               check.id == open, abs(check.start.timeIntervalSince(start)) < 90 {
+                return
+            }
+            log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(start), "edit not kept by QuickBooks, re-creating"])
+        } catch {
+            firstError = error
+            log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(start), "edit refused (\(error.localizedDescription)), re-creating"])
+        }
+        guard let jobId = current?.jobcodeId else { throw firstError ?? QBError.unexpected("no client") }
+        let notes = composedNotes
+        try await qb.deleteTimesheet(id: open)
+        do {
+            openTimesheetId = try await qb.clockIn(userId: userId, jobcodeId: jobId, at: start, notes: notes, customfields: cf)
+            savedNotes = notes
+        } catch {
+            // Put the original back so nobody is left clocked out.
+            openTimesheetId = try? await qb.clockIn(userId: userId, jobcodeId: jobId, at: old, notes: notes, customfields: cf)
+            throw firstError ?? error
+        }
+    }
+
+    /// Reads a typed time like "11:50", "1150", "11:50a", "2pm" or "14:05" as today's time. Without AM/PM it
+    /// picks the most recent matching time that has already passed. Returns nil if it can't be read or
+    /// falls outside earliest...now.
+    static func parseTime(_ raw: String, earliest: Date, now: Date = Date()) -> Date? {
+        var t = raw.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ".", with: "")
+        var meridiem: String?
+        for suffix in ["am", "pm", "a", "p"] where t.hasSuffix(suffix) {
+            meridiem = String(suffix.prefix(1))
+            t = String(t.dropLast(suffix.count))
+            break
+        }
+        var hour = 0, minute = 0
+        if t.contains(":") {
+            let parts = t.split(separator: ":")
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
+            hour = h; minute = m
+        } else {
+            guard let n = Int(t) else { return nil }
+            if t.count <= 2 { hour = n } else { hour = n / 100; minute = n % 100 }
+        }
+        guard (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+        var hours: [Int] = []
+        switch meridiem {
+        case "a": guard hour <= 12 else { return nil }; hours = [hour % 12]
+        case "p": guard hour <= 12 else { return nil }; hours = [hour == 12 ? 12 : hour + 12]
+        default: hours = hour > 12 || hour == 0 ? [hour] : [hour % 12 + 12, hour % 12]
+        }
+        let day = Calendar.current.startOfDay(for: now)
+        let candidates = hours.compactMap { Calendar.current.date(bySettingHour: $0, minute: minute, second: 0, of: day) }
+            .filter { $0 <= now && $0 >= earliest }
+        return candidates.max()
     }
 
     static func clockText(_ d: Date) -> String {
