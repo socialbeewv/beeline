@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16140f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Beeline">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<title>Beeline</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand"><img src="icon-192.png" alt=""><span>Beeline</span></div>
+    <button id="menuBtn" class="icon-btn" aria-label="Menu" hidden>&#8942;</button>
+  </header>
+
+  <!-- Signed out -->
+  <section id="signedOut" class="screen" hidden>
+    <div class="card center">
+      <h1>Track your time from anywhere</h1>
+      <p class="muted">Sign in with your own QuickBooks Time account. Your Mac and phone stay in sync.</p>
+      <button id="signInBtn" class="btn primary big">Sign in with QuickBooks Time</button>
+      <p id="signInStatus" class="muted small"></p>
+    </div>
+  </section>
+
+  <!-- Signed in -->
+  <section id="signedIn" class="screen" hidden>
+    <div id="errorBar" class="error-bar" hidden></div>
+
+    <div id="statusCard" class="card status"></div>
+
+    <div class="card">
+      <div class="row between">
+        <h2>Today</h2>
+        <span id="todayTotal" class="pill"></span>
+      </div>
+      <ul id="todayList" class="today"></ul>
+    </div>
+  </section>
+
+  <p id="loading" class="muted center pad">Loading&hellip;</p>
+</div>
+
+<!-- Bottom sheet -->
+<div id="sheetBackdrop" class="backdrop" hidden></div>
+<div id="sheet" class="sheet" hidden role="dialog" aria-modal="true">
+  <div class="grabber"></div>
+  <div id="sheetBody"></div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

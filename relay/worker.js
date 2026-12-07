@@ -9,6 +9,11 @@
 // KV namespace binding: AUTH_KV (holds a finished sign-in for at most 5 minutes until Beeline collects it)
 
 const QB = "https://rest.tsheets.com/api/v1";
+// The phone app's files live in the Beeline GitHub repo (web/ folder) and are served from here at /app,
+// so app updates only need a GitHub push.
+const WEB = "https://raw.githubusercontent.com/socialbeewv/beeline/main/web/";
+const TYPES = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8",
+  json: "application/json", webmanifest: "application/manifest+json", png: "image/png", svg: "image/svg+xml" };
 
 export default {
   async fetch(req, env) {
@@ -42,7 +47,7 @@ export default {
         return page("Not connected", reason, 400);
       }
       await env.AUTH_KV.put(state, JSON.stringify(pick(body)), { expirationTtl: 300 });
-      return page("You're connected", "Go back to Beeline. It finishes on its own, and you can close this tab.");
+      return page("You're connected", "Go back to Beeline (on your Mac or phone). It finishes on its own, and you can close this tab.");
     }
 
     if (req.method === "POST" && url.pathname === "/claim") {
@@ -64,6 +69,37 @@ export default {
         return json({ error: body.error_description || body.error || `QuickBooks Time answered ${r.status}` }, 401);
       }
       return json(pick(body));
+    }
+
+    // Phone app: https://<this worker>/app
+    if (req.method === "GET" && (url.pathname === "/app" || url.pathname.startsWith("/app/"))) {
+      if (url.pathname === "/app") return Response.redirect(url.origin + "/app/", 302);
+      let file = url.pathname.slice(5) || "index.html";
+      if (!/^[A-Za-z0-9._-]+$/.test(file)) return new Response("Not found", { status: 404 });
+      const r = await fetch(WEB + file, { cf: { cacheTtl: 60, cacheEverything: true } });
+      if (!r.ok) return new Response("Not found", { status: 404 });
+      const ext = file.split(".").pop();
+      return new Response(r.body, { headers: {
+        "content-type": TYPES[ext] || "application/octet-stream",
+        "cache-control": ext === "html" ? "no-cache" : "max-age=300",
+        "x-content-type-options": "nosniff",
+      } });
+    }
+
+    // Phone app's QuickBooks Time calls, passed through with the person's own sign-in.
+    if (url.pathname.startsWith("/api/")) {
+      const path = url.pathname.slice(5);
+      if (!/^[a-z_]+$/.test(path) || path === "grant" || path === "authorize") return json({ error: "not allowed" }, 403);
+      if (!["GET", "POST", "PUT", "DELETE"].includes(req.method)) return json({ error: "not allowed" }, 405);
+      const auth = req.headers.get("authorization") || "";
+      if (!auth.startsWith("Bearer ")) return json({ error: "sign in first" }, 401);
+      const init = { method: req.method, headers: { authorization: auth } };
+      if (req.method === "POST" || req.method === "PUT") {
+        init.headers["content-type"] = "application/json";
+        init.body = await req.text();
+      }
+      const r = await fetch(QB + "/" + path + url.search, init);
+      return new Response(r.body, { status: r.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
     }
 
     if (req.method === "GET" && url.pathname === "/") return new Response("Beeline sign-in service is running.");

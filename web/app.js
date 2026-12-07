@@ -1,0 +1,683 @@
+// Beeline phone app. Talks to QuickBooks Time through the Beeline sign-in service (same address),
+// with each person's own sign-in. Nothing is stored on a server: sign-in tokens stay on this phone.
+"use strict";
+
+const ORIGIN = location.origin;
+const KEY = { creds: "beeline.creds", verifier: "beeline.verifier", recent: "beeline.recent",
+  itemByJob: "beeline.itemByJob", lastItem: "beeline.lastItem" };
+const ARROW = " › ";
+
+const S = {
+  creds: null, user: null, jobs: [], jobById: new Map(), field: null, items: [], filters: new Map(),
+  open: null, today: [], loading: false, error: null, busy: false,
+};
+
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const load = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const drop = (k) => { try { localStorage.removeItem(k); } catch {} };
+const pad = (n) => String(n).padStart(2, "0");
+
+function iso(d) {
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+    `${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
+}
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const clock = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function dur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return h ? `${h}h ${pad(m)}m` : `${m}m`;
+}
+const clientOf = (path) => (path || "").split(ARROW)[0];
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 2600);
+}
+
+function showError(msg) {
+  S.error = msg;
+  const b = $("errorBar");
+  b.hidden = !msg;
+  b.textContent = msg || "";
+}
+
+/// A typed "HH:MM" (from a time box) as today's date; null if empty, in the future, or before `earliest`.
+function timeToday(value, earliest) {
+  if (!value) return null;
+  const [h, m] = value.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  if (d > new Date()) return null;
+  if (earliest && d < earliest) return null;
+  return d;
+}
+
+// ---------- sign-in ----------
+function randomHex() {
+  const a = new Uint8Array(32);
+  crypto.getRandomValues(a);
+  return [...a].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sha256hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signIn() {
+  const verifier = randomHex();
+  save(KEY.verifier, { v: verifier, at: Date.now() });
+  const state = await sha256hex(verifier);
+  window.open(`${ORIGIN}/start?state=${state}`, "_blank");
+  pollClaim();
+}
+
+async function pollClaim() {
+  const pending = load(KEY.verifier, null);
+  if (!pending || Date.now() - pending.at > 5 * 60 * 1000) { drop(KEY.verifier); return; }
+  $("signInStatus").textContent = "Finish signing in, then come back here. This page will update on its own.";
+  $("signInBtn").disabled = true;
+  for (let i = 0; i < 150; i++) {
+    try {
+      const r = await fetch(`${ORIGIN}/claim`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ verifier: pending.v }) });
+      if (r.ok) {
+        const body = await r.json();
+        drop(KEY.verifier);
+        $("signInBtn").disabled = false;
+        if (body.error || !body.access_token) {
+          $("signInStatus").textContent = `Not connected: ${body.error || "no access was granted"}`;
+          return;
+        }
+        setCreds(body);
+        await start();
+        return;
+      }
+    } catch {}
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  drop(KEY.verifier);
+  $("signInBtn").disabled = false;
+  $("signInStatus").textContent = "Sign-in timed out. Tap the button to try again.";
+}
+
+function setCreds(b) {
+  S.creds = {
+    access: b.access_token,
+    refresh: b.refresh_token || S.creds?.refresh,
+    expires: Date.now() + (Number(b.expires_in) || 864000) * 1000,
+  };
+  save(KEY.creds, S.creds);
+}
+
+async function refreshIfNeeded(force) {
+  if (!S.creds?.refresh) return false;
+  if (!force && S.creds.expires - Date.now() > 24 * 3600 * 1000) return true;
+  const r = await fetch(`${ORIGIN}/refresh`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ refresh_token: S.creds.refresh, access_token: S.creds.access }) });
+  if (!r.ok) return false;
+  setCreds(await r.json());
+  return true;
+}
+
+function signOut() {
+  drop(KEY.creds);
+  S.creds = null;
+  S.user = null;
+  S.open = null;
+  closeSheet();
+  render();
+}
+
+// ---------- QuickBooks Time ----------
+async function api(method, path, { query, body } = {}, retried = false) {
+  await refreshIfNeeded(false).catch(() => {});
+  const qs = query ? "?" + new URLSearchParams(query).toString() : "";
+  const init = { method, headers: { authorization: "Bearer " + S.creds.access } };
+  if (body) { init.headers["content-type"] = "application/json"; init.body = JSON.stringify(body); }
+  const r = await fetch(`${ORIGIN}/api/${path}${qs}`, init);
+  if (r.status === 401 && !retried) {
+    if (await refreshIfNeeded(true).catch(() => false)) return api(method, path, { query, body }, true);
+    signOut();
+    throw new Error("Your sign-in expired. Please sign in again.");
+  }
+  const json = await r.json().catch(() => ({}));
+  if (!r.ok && r.status !== 207 && r.status !== 417) {
+    throw new Error(json?.error?.message || json?.error || `QuickBooks Time answered ${r.status}`);
+  }
+  return json;
+}
+const results = (json, key) => Object.values(json?.results?.[key] || {});
+function checkItem(item) {
+  if (!item) throw new Error("QuickBooks Time returned no result");
+  const code = Number(item._status_code ?? 200);
+  if (code < 200 || code >= 300) {
+    const msg = item._status_message || `error ${code}`;
+    throw new Error(item._status_extra ? `${msg}: ${item._status_extra}` : msg);
+  }
+  return item;
+}
+const parseDate = (s) => (s ? new Date(s) : null);
+
+async function loadUser() {
+  const json = await api("GET", "current_user");
+  const u = results(json, "users")[0];
+  S.user = { id: u.id, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || `User ${u.id}` };
+}
+
+async function loadJobs() {
+  let all = [], page = 1, more = true;
+  while (more && page <= 50) {
+    const json = await api("GET", "jobcodes", { query: { active: "yes", type: "regular", limit: 200, page } });
+    all = all.concat(results(json, "jobcodes"));
+    more = !!json.more;
+    page++;
+  }
+  const byId = new Map(all.map((j) => [j.id, j]));
+  const path = (id) => {
+    const parts = [];
+    let cur = id, n = 0;
+    while (byId.has(cur) && n < 6) { const j = byId.get(cur); parts.unshift(j.name); cur = j.parent_id; n++; }
+    return parts.join(ARROW);
+  };
+  S.jobs = all.filter((j) => !j.has_children).map((j) => ({ id: j.id, name: j.name, path: path(j.id) }))
+    .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
+  S.jobById = new Map(S.jobs.map((j) => [j.id, j]));
+}
+
+async function loadServiceItems() {
+  const json = await api("GET", "customfields", { query: { active: "yes", applies_to: "timesheet", limit: 200 } });
+  const fields = results(json, "customfields").filter((f) => (f.type || "managed-list") === "managed-list");
+  const f = fields.find((x) => /service item/i.test(x.name)) || fields.find((x) => /service/i.test(x.name));
+  S.field = f ? { id: f.id, name: f.name || "Service Item" } : null;
+  S.items = [];
+  if (!S.field) return;
+  let page = 1, more = true;
+  while (more && page <= 20) {
+    const j = await api("GET", "customfielditems", { query: { customfield_id: S.field.id, active: "yes", limit: 200, page } });
+    S.items = S.items.concat(results(j, "customfielditems").filter((i) => i.name).map((i) => ({ id: i.id, name: i.name })));
+    more = !!j.more;
+    page++;
+  }
+  S.items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
+/// Service items allowed for one job (all items if the account doesn't limit them).
+async function itemsFor(jobId) {
+  if (!S.field) return [];
+  if (!S.filters.has(jobId)) {
+    let allowed = null;
+    try {
+      const json = await api("GET", "customfielditem_jobcode_filters", { query: { jobcode_ids: jobId } });
+      for (const f of results(json, "customfielditem_jobcode_filters")) {
+        if (f.id === jobId) {
+          const ids = f.filtered_customfielditems?.[String(S.field.id)];
+          if (Array.isArray(ids) && ids.length) allowed = new Set(ids.map(Number));
+        }
+      }
+    } catch {}
+    S.filters.set(jobId, allowed);
+  }
+  const allowed = S.filters.get(jobId);
+  return allowed ? S.items.filter((i) => allowed.has(i.id)) : S.items;
+}
+
+const itemOf = (ts) => (S.field ? ts?.customfields?.[String(S.field.id)] || "" : "");
+const cf = (item) => (S.field && item ? { [String(S.field.id)]: item } : undefined);
+
+async function loadOpen() {
+  const since = new Date(Date.now() - 7 * 86400000);
+  const json = await api("GET", "timesheets", { query: { user_ids: S.user.id, on_the_clock: "yes", start_date: ymd(since) } });
+  const t = results(json, "timesheets").find((x) => !x.end);
+  S.open = t ? { id: t.id, jobId: t.jobcode_id, start: parseDate(t.start), notes: t.notes || "", item: itemOf(t) } : null;
+}
+
+async function timesheetsBetween(from, to) {
+  let out = [], page = 1, more = true;
+  while (more && page <= 10) {
+    const json = await api("GET", "timesheets", { query: { user_ids: S.user.id, start_date: ymd(from), end_date: ymd(to),
+      on_the_clock: "both", limit: 200, page } });
+    out = out.concat(results(json, "timesheets"));
+    more = !!json.more;
+    page++;
+  }
+  return out.map((t) => ({ id: t.id, jobId: t.jobcode_id, start: parseDate(t.start), end: parseDate(t.end),
+    seconds: Number(t.duration) || 0, notes: t.notes || "", item: itemOf(t), manual: t.type === "manual" }));
+}
+
+async function loadToday() {
+  const today = new Date();
+  S.today = (await timesheetsBetween(today, today)).sort((a, b) => (a.start || 0) - (b.start || 0));
+}
+
+const jobPath = (id) => S.jobById.get(id)?.path || `Job ${id}`;
+
+// ---------- actions ----------
+async function run(label, fn) {
+  if (S.busy) return;
+  S.busy = true;
+  renderStatus();
+  try {
+    await fn();
+    showError(null);
+    if (label) toast(label);
+  } catch (e) {
+    showError(e.message || String(e));
+  } finally {
+    S.busy = false;
+    await refresh(true);
+  }
+}
+
+async function postTimesheet(fields) {
+  const json = await api("POST", "timesheets", { body: { data: [fields] } });
+  return checkItem(results(json, "timesheets")[0]);
+}
+async function putTimesheet(fields) {
+  const json = await api("PUT", "timesheets", { body: { data: [fields] } });
+  return checkItem(results(json, "timesheets")[0]);
+}
+async function deleteTimesheet(id) {
+  const json = await api("DELETE", "timesheets", { query: { ids: id } });
+  const r = results(json, "timesheets")[0];
+  if (r) checkItem(r);
+}
+
+function rememberJob(jobId, item) {
+  const recent = load(KEY.recent, []).filter((x) => x !== jobId);
+  recent.unshift(jobId);
+  save(KEY.recent, recent.slice(0, 6));
+  if (item) {
+    const m = load(KEY.itemByJob, {});
+    m[jobId] = item;
+    save(KEY.itemByJob, m);
+    save(KEY.lastItem, item);
+  }
+}
+
+/// Clock in to a job, or switch to it (closing the current timesheet at the same moment).
+async function clockInTo(jobId, at, item) {
+  await loadOpen();
+  if (S.open && at <= S.open.start) at = new Date();
+  if (S.open) {
+    await putTimesheet({ id: S.open.id, end: iso(at), notes: S.open.notes, customfields: cf(S.open.item) });
+  }
+  const fields = { user_id: S.user.id, jobcode_id: jobId, type: "regular", start: iso(at), end: "", notes: "" };
+  if (cf(item)) fields.customfields = cf(item);
+  await postTimesheet(fields);
+  rememberJob(jobId, item);
+}
+
+async function clockOut(at) {
+  await loadOpen();
+  if (!S.open) return;
+  if (at <= S.open.start) at = new Date();
+  await putTimesheet({ id: S.open.id, end: iso(at), notes: S.open.notes, customfields: cf(S.open.item) });
+}
+
+async function setItem(item) {
+  if (!S.open) return;
+  await putTimesheet({ id: S.open.id, customfields: cf(item) });
+  rememberJob(S.open.jobId, item);
+}
+
+async function saveNotes(text) {
+  if (!S.open) return;
+  await putTimesheet({ id: S.open.id, notes: text });
+}
+
+/// Works out what moving the current start time does to earlier timesheets (same rules as the Mac app):
+/// earlier timesheets that overlap are shortened, and ones fully covered are removed.
+async function planStartFix(newStart) {
+  await loadOpen();
+  const open = S.open;
+  if (!open) throw new Error("You're not clocked in.");
+  const old = open.start;
+  const dayBefore = new Date(Math.min(newStart, old) - 86400000);
+  const finished = (await timesheetsBetween(dayBefore, old))
+    .filter((e) => e.id !== open.id && !e.manual && e.start && e.end);
+  const trims = [], removals = [];
+  let stretch = null;
+  const lines = [`${clientOf(jobPath(open.jobId))} starts at ${clock(newStart)} instead of ${clock(old)}.`];
+  let needsConfirm = false;
+  if (newStart < old) {
+    const overlapping = finished.filter((e) => e.end > new Date(+newStart + 1000) && e.start < old)
+      .sort((a, b) => a.start - b.start);
+    for (const e of overlapping) {
+      if (e.start >= new Date(+newStart - 30000)) {
+        removals.push(e);
+        lines.push(`Removes ${clientOf(jobPath(e.jobId))}, ${clock(e.start)}–${clock(e.end)}.`);
+        needsConfirm = true;
+      } else {
+        trims.push(e);
+        lines.push(`${clientOf(jobPath(e.jobId))} ends at ${clock(newStart)} instead of ${clock(e.end)}.`);
+        if (Math.abs(e.end - old) > 90000) needsConfirm = true;
+      }
+    }
+    if (trims.length > 1) needsConfirm = true;
+  } else {
+    stretch = finished.find((e) => Math.abs(e.end - old) <= 90000) || null;
+    if (stretch) lines.push(`${clientOf(jobPath(stretch.jobId))} ends at ${clock(newStart)} instead of ${clock(old)}.`);
+  }
+  return { open, old, start: newStart, trims, removals, stretch, lines, needsConfirm };
+}
+
+async function applyStartFix(plan) {
+  const { open, start } = plan;
+  const removed = [], trimmed = [];
+  try {
+    for (const e of plan.removals) { await deleteTimesheet(e.id); removed.push(e); }
+    for (const e of plan.trims) {
+      await putTimesheet({ id: e.id, end: iso(start), customfields: cf(e.item) });
+      trimmed.push(e);
+    }
+    await moveOpenStart(open, start);
+    if (plan.stretch) {
+      try { await putTimesheet({ id: plan.stretch.id, end: iso(start), customfields: cf(plan.stretch.item) }); } catch {}
+    }
+  } catch (err) {
+    // Put earlier timesheets back the way they were.
+    for (const e of trimmed) { try { await putTimesheet({ id: e.id, end: iso(e.end), customfields: cf(e.item) }); } catch {} }
+    for (const e of removed) {
+      try {
+        const f = { user_id: S.user.id, jobcode_id: e.jobId, type: "regular", start: iso(e.start), end: iso(e.end), notes: e.notes };
+        if (cf(e.item)) f.customfields = cf(e.item);
+        await postTimesheet(f);
+      } catch {}
+    }
+    throw new Error(`QuickBooks didn't accept ${clock(start)} (${err.message}). Nothing was changed.`);
+  }
+}
+
+/// Changes the open timesheet's start and checks it stuck; otherwise re-creates it at the new start.
+async function moveOpenStart(open, start) {
+  let firstErr = null;
+  try {
+    await putTimesheet({ id: open.id, start: iso(start), end: "", customfields: cf(open.item) });
+    await loadOpen();
+    if (S.open && S.open.id === open.id && Math.abs(S.open.start - start) < 90000) return;
+  } catch (e) { firstErr = e; }
+  await deleteTimesheet(open.id);
+  const f = { user_id: S.user.id, jobcode_id: open.jobId, type: "regular", start: iso(start), end: "", notes: open.notes };
+  if (cf(open.item)) f.customfields = cf(open.item);
+  try {
+    await postTimesheet(f);
+  } catch (e) {
+    try { await postTimesheet({ ...f, start: iso(open.start) }); } catch {}
+    throw firstErr || e;
+  }
+}
+
+// ---------- rendering ----------
+let tickTimer = null;
+
+function render() {
+  const signedIn = !!S.creds && !!S.user;
+  $("loading").hidden = !S.starting;
+  $("signedIn").hidden = !signedIn;
+  $("menuBtn").hidden = !signedIn;
+  $("signedOut").hidden = signedIn || S.starting;
+  if (signedIn) { renderStatus(); renderToday(); }
+}
+
+function renderStatus() {
+  const c = $("statusCard");
+  if (!S.user) return;
+  if (!S.open) {
+    c.innerHTML = `
+      <div class="label"><span class="dot off"></span>Not clocked in</div>
+      <div class="client">Hi ${esc(S.user.name.split(" ")[0])}</div>
+      <button class="btn primary big" id="clockInBtn" ${S.busy ? "disabled" : ""}>Clock in</button>`;
+    $("clockInBtn").onclick = () => openPicker("in");
+    return;
+  }
+  const o = S.open;
+  const path = jobPath(o.jobId);
+  const parts = path.split(ARROW);
+  c.innerHTML = `
+    <div class="label"><span class="dot"></span>On the clock</div>
+    <div class="client">${esc(parts[0])}</div>
+    ${parts.length > 1 ? `<div class="path">${esc(parts.slice(1).join(ARROW))}</div>` : ""}
+    <div class="timer" id="timer">${dur((Date.now() - o.start) / 1000)}</div>
+    <button class="since" id="sinceBtn">since ${esc(clock(o.start))} &#9998;</button>
+    ${S.field ? `<div class="field"><label>${esc(S.field.name)}</label>
+      <button class="btn" id="itemBtn" style="width:100%;text-align:left">${esc(o.item || "Choose…")}</button></div>` : ""}
+    <div class="field"><label>What are you working on?</label>
+      <textarea id="notes" placeholder="Notes for this timesheet">${esc(o.notes)}</textarea>
+      <div class="row" style="justify-content:flex-end;margin-top:8px">
+        <button class="btn small" id="saveNotesBtn" hidden>Save notes</button></div></div>
+    <div class="grid2">
+      <button class="btn primary" id="switchBtn" ${S.busy ? "disabled" : ""}>Switch</button>
+      <button class="btn danger" id="outBtn" ${S.busy ? "disabled" : ""}>Clock out</button>
+    </div>`;
+  $("switchBtn").onclick = () => openPicker("switch");
+  $("outBtn").onclick = openClockOut;
+  $("sinceBtn").onclick = openStartFix;
+  if (S.field) $("itemBtn").onclick = () => openItemPicker(o.jobId, o.item, (item) => run("Service item saved", () => setItem(item)));
+  const notes = $("notes"), btn = $("saveNotesBtn");
+  notes.oninput = () => (btn.hidden = notes.value === o.notes);
+  btn.onclick = () => run("Notes saved", () => saveNotes(notes.value));
+}
+
+function renderToday() {
+  const list = $("todayList");
+  let total = 0;
+  const now = Date.now();
+  list.innerHTML = S.today.length ? "" : `<li class="muted">Nothing yet today.</li>`;
+  for (const t of S.today) {
+    const live = !t.end;
+    const secs = live && t.start ? (now - t.start) / 1000 : (t.start && t.end ? (t.end - t.start) / 1000 : t.seconds);
+    total += secs;
+    const li = document.createElement("li");
+    if (live) li.className = "live";
+    li.innerHTML = `<div><div>${esc(clientOf(jobPath(t.jobId)))}</div>
+      <div class="t">${t.start ? esc(clock(t.start)) : ""}${t.end ? "–" + esc(clock(t.end)) : live ? " – now" : ""}${t.item ? " · " + esc(t.item) : ""}</div></div>
+      <div class="d">${dur(secs)}</div>`;
+    list.appendChild(li);
+  }
+  $("todayTotal").textContent = dur(total);
+}
+
+function tick() {
+  if (S.open && $("timer")) $("timer").textContent = dur((Date.now() - S.open.start) / 1000);
+}
+
+// ---------- sheets ----------
+function openSheet(html) {
+  $("sheetBody").innerHTML = html;
+  $("sheet").hidden = false;
+  $("sheetBackdrop").hidden = false;
+}
+function closeSheet() {
+  $("sheet").hidden = true;
+  $("sheetBackdrop").hidden = true;
+  $("sheetBody").innerHTML = "";
+}
+
+/// Client picker for clocking in or switching, with an optional earlier start time.
+function openPicker(mode) {
+  const earliest = mode === "switch" && S.open ? new Date(+S.open.start + 60000) : null;
+  openSheet(`
+    <h2>${mode === "switch" ? "Switch to" : "Clock in to"}</h2>
+    <div class="seg" id="whenSeg"><button class="on" data-w="now">Now</button><button data-w="earlier">Earlier</button></div>
+    <div class="field" id="whenField" hidden>
+      <label>${mode === "switch" ? "Switched at" : "Started at"}</label>
+      <input type="time" id="whenTime" value="${hhmm(new Date(Date.now() - 15 * 60000))}">
+    </div>
+    <div class="field"><input type="search" id="q" placeholder="Search clients" autocomplete="off"></div>
+    <div id="pickList"></div>`);
+  let earlier = false;
+  $("whenSeg").onclick = (e) => {
+    const w = e.target.dataset?.w;
+    if (!w) return;
+    earlier = w === "earlier";
+    [...$("whenSeg").children].forEach((b) => b.classList.toggle("on", b.dataset.w === w));
+    $("whenField").hidden = !earlier;
+  };
+  const draw = () => {
+    const q = $("q").value.trim().toLowerCase();
+    const recentIds = load(KEY.recent, []).filter((id) => S.jobById.has(id) && id !== S.open?.jobId);
+    const match = (j) => !q || j.path.toLowerCase().includes(q);
+    const recent = q ? [] : recentIds.map((id) => S.jobById.get(id)).filter(match);
+    const rest = S.jobs.filter((j) => match(j) && j.id !== S.open?.jobId && (q || !recentIds.includes(j.id)));
+    const row = (j) => {
+      const p = j.path.split(ARROW);
+      return `<li><button data-id="${j.id}">${esc(p[0])}${p.length > 1 ? `<span class="sub">${esc(p.slice(1).join(ARROW))}</span>` : ""}</button></li>`;
+    };
+    $("pickList").innerHTML =
+      (recent.length ? `<div class="section-title">Recent</div><ul class="list">${recent.map(row).join("")}</ul>` : "") +
+      `<div class="section-title">${q ? "Matches" : "All clients"}</div>` +
+      (rest.length ? `<ul class="list">${rest.map(row).join("")}</ul>` : `<p class="muted">No clients match.</p>`);
+  };
+  $("q").oninput = draw;
+  draw();
+  $("pickList").onclick = async (e) => {
+    const b = e.target.closest("button[data-id]");
+    if (!b) return;
+    const jobId = Number(b.dataset.id);
+    let at = new Date();
+    if (earlier) {
+      at = timeToday($("whenTime").value, earliest);
+      if (!at) {
+        toast(earliest ? `Pick a time after ${clock(S.open.start)} that has passed` : "Pick a time that has already passed");
+        return;
+      }
+    }
+    if (!S.field) {
+      closeSheet();
+      return run(mode === "switch" ? "Switched" : "Clocked in", () => clockInTo(jobId, at, null));
+    }
+    const remembered = load(KEY.itemByJob, {})[jobId] || load(KEY.lastItem, "");
+    openItemPicker(jobId, remembered, (item) => run(mode === "switch" ? "Switched" : "Clocked in", () => clockInTo(jobId, at, item)));
+  };
+}
+
+async function openItemPicker(jobId, current, onPick) {
+  openSheet(`<h2>${esc(S.field.name)}</h2><p class="muted small">${esc(clientOf(jobPath(jobId)))}</p><div id="itemList" class="muted">Loading&hellip;</div>`);
+  const items = await itemsFor(jobId);
+  const list = $("itemList");
+  if (!list) return;
+  if (!items.length) { list.textContent = "No service items are set up for this client in QuickBooks Time."; return; }
+  const sorted = current && items.some((i) => i.name === current)
+    ? [items.find((i) => i.name === current), ...items.filter((i) => i.name !== current)] : items;
+  list.className = "";
+  list.innerHTML = `<ul class="list">${sorted.map((i) =>
+    `<li><button data-name="${esc(i.name)}" class="${i.name === current ? "chosen" : ""}">${esc(i.name)}${i.name === current ? " ✓" : ""}</button></li>`).join("")}</ul>`;
+  list.onclick = (e) => {
+    const b = e.target.closest("button[data-name]");
+    if (!b) return;
+    closeSheet();
+    onPick(b.dataset.name);
+  };
+}
+
+function openClockOut() {
+  openSheet(`
+    <h2>Clock out</h2>
+    <button class="btn primary big" id="outNow">Clock out now</button>
+    <div class="field"><label>Or clock out at an earlier time</label>
+      <div class="row"><input type="time" id="outTime" value="${hhmm(new Date())}"><button class="btn" id="outAt">Save</button></div></div>`);
+  $("outNow").onclick = () => { closeSheet(); run("Clocked out", () => clockOut(new Date())); };
+  $("outAt").onclick = () => {
+    const at = timeToday($("outTime").value, new Date(+S.open.start + 60000));
+    if (!at) return toast(`Pick a time between ${clock(S.open.start)} and now`);
+    closeSheet();
+    run(`Clocked out at ${clock(at)}`, () => clockOut(at));
+  };
+}
+
+function openStartFix() {
+  const o = S.open;
+  openSheet(`
+    <h2>Change start time</h2>
+    <p class="muted small">${esc(clientOf(jobPath(o.jobId)))} started at ${esc(clock(o.start))}. If you forgot to switch or clock in, set when you really started.</p>
+    <div class="field"><label>Started at</label><input type="time" id="fixTime" value="${hhmm(o.start)}"></div>
+    <div id="fixPlan"></div>
+    <button class="btn primary big" id="fixNext">Continue</button>`);
+  $("fixNext").onclick = async () => {
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    const at = timeToday($("fixTime").value, dayStart);
+    if (!at || Math.abs(at - new Date()) < 60000) return toast("Pick a time today that has already passed");
+    if (Math.abs(at - o.start) < 30000) return closeSheet();
+    $("fixNext").disabled = true;
+    $("fixNext").textContent = "Checking…";
+    let plan;
+    try {
+      plan = await planStartFix(at);
+    } catch (e) {
+      closeSheet();
+      return showError(e.message);
+    }
+    if (!plan.needsConfirm) {
+      closeSheet();
+      return run(`Start moved to ${clock(at)}`, () => applyStartFix(plan));
+    }
+    $("fixPlan").innerHTML = `<div class="summary">${plan.lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>`;
+    $("fixNext").disabled = false;
+    $("fixNext").textContent = "Save changes";
+    $("fixNext").onclick = () => { closeSheet(); run(`Start moved to ${clock(at)}`, () => applyStartFix(plan)); };
+  };
+}
+
+function openMenu() {
+  openSheet(`
+    <h2>${esc(S.user.name)}</h2>
+    <button class="btn big" id="reloadBtn">Refresh</button>
+    <button class="btn big danger" id="signOutBtn">Sign out on this phone</button>
+    <p class="muted small" style="margin-top:16px">Tip: add Beeline to your home screen. On iPhone, tap Share, then Add to Home Screen. On Android, tap the menu, then Add to Home screen.</p>`);
+  $("reloadBtn").onclick = () => { closeSheet(); refresh(true); };
+  $("signOutBtn").onclick = signOut;
+}
+
+// ---------- startup ----------
+let lastRefresh = 0;
+async function refresh(force) {
+  if (!S.creds || !S.user) return;
+  if (!force && Date.now() - lastRefresh < 20000) return;
+  lastRefresh = Date.now();
+  try {
+    await Promise.all([loadOpen(), loadToday()]);
+    if (S.error && !S.busy) { /* keep the last error visible until the next action */ }
+  } catch (e) {
+    showError(e.message);
+  }
+  render();
+}
+
+async function start() {
+  if (!S.creds) { S.starting = false; render(); return; }
+  S.starting = true;
+  render();
+  try {
+    await loadUser();
+    await Promise.all([loadJobs(), loadServiceItems()]);
+    await Promise.all([loadOpen(), loadToday()]);
+    lastRefresh = Date.now();
+  } catch (e) {
+    if (S.user) showError(e.message);
+    else $("signInStatus").textContent = `Couldn't load your account: ${e.message}`;
+  }
+  S.starting = false;
+  render();
+  clearInterval(tickTimer);
+  tickTimer = setInterval(() => { tick(); refresh(false); }, 30000);
+}
+
+$("signInBtn").onclick = signIn;
+$("menuBtn").onclick = openMenu;
+$("sheetBackdrop").onclick = closeSheet;
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { tick(); refresh(false); } });
+
+S.creds = load(KEY.creds, null);
+if (load(KEY.verifier, null)) pollClaim();
+start();
