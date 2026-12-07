@@ -46,6 +46,32 @@
     </div>
   </section>
 
+  <!-- Time report -->
+  <section id="reportScreen" class="screen" hidden>
+    <div class="card no-print">
+      <div class="row between"><h2>Time report</h2><button class="btn ghost" id="reportClose">Done</button></div>
+      <div class="field" id="reportWhoField"><label>Person</label><select id="reportWho"></select></div>
+      <div class="field"><label>Dates</label>
+        <select id="reportRange">
+          <option value="thisweek">This week</option>
+          <option value="lastweek">Last week</option>
+          <option value="last14">Last 2 weeks</option>
+          <option value="thismonth">This month</option>
+          <option value="lastmonth">Last month</option>
+          <option value="custom">Custom&hellip;</option>
+        </select></div>
+      <div class="grid2" id="reportCustom" hidden>
+        <div class="field"><label>From</label><input type="date" id="reportFrom"></div>
+        <div class="field"><label>To</label><input type="date" id="reportTo"></div>
+      </div>
+      <div class="grid2">
+        <button class="btn primary" id="reportRun">Show report</button>
+        <button class="btn" id="reportPrint" disabled>Print / Save PDF</button>
+      </div>
+    </div>
+    <div id="reportOut" class="report"></div>
+  </section>
+
   <p id="loading" class="muted center pad">Loading&hellip;</p>
 </div>
 

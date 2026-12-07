@@ -172,7 +172,9 @@ const parseDate = (s) => (s ? new Date(s) : null);
 async function loadUser() {
   const json = await api("GET", "current_user");
   const u = results(json, "users")[0];
-  S.user = { id: u.id, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || `User ${u.id}` };
+  const perms = u.permissions || {};
+  S.user = { id: u.id, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || `User ${u.id}`,
+    isManager: ["admin", "status_box", "manage_timesheets", "approve_timesheets"].some((k) => perms[k] === true) };
 }
 
 async function loadJobs() {
@@ -424,7 +426,8 @@ let tickTimer = null;
 function render() {
   const signedIn = !!S.creds && !!S.user;
   $("loading").hidden = !S.starting;
-  $("signedIn").hidden = !signedIn;
+  $("signedIn").hidden = !signedIn || S.reportOpen;
+  $("reportScreen").hidden = !signedIn || !S.reportOpen;
   $("menuBtn").hidden = !signedIn;
   $("signedOut").hidden = signedIn || S.starting;
   if (signedIn) { renderStatus(); renderToday(); }
@@ -632,12 +635,163 @@ function openStartFix() {
 function openMenu() {
   openSheet(`
     <h2>${esc(S.user.name)}</h2>
+    <button class="btn big" id="reportBtn">Time report</button>
     <button class="btn big" id="reloadBtn">Refresh</button>
     <button class="btn big danger" id="signOutBtn">Sign out on this phone</button>
     <p class="muted small" style="margin-top:16px">Tip: add Beeline to your home screen. On iPhone, tap Share, then Add to Home Screen. On Android, tap the menu, then Add to Home screen.</p>`);
   $("reloadBtn").onclick = () => { closeSheet(); refresh(true); };
+  $("reportBtn").onclick = () => { closeSheet(); openReport(); };
   $("signOutBtn").onclick = signOut;
 }
+
+// ---------- time report ----------
+let teamCache = null;
+async function loadTeam() {
+  if (teamCache) return teamCache;
+  let all = [], page = 1, more = true;
+  while (more && page <= 10) {
+    const json = await api("GET", "users", { query: { active: "yes", limit: 200, page } });
+    all = all.concat(results(json, "users"));
+    more = !!json.more;
+    page++;
+  }
+  teamCache = all.map((u) => ({ id: u.id, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || `User ${u.id}` }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return teamCache;
+}
+
+function rangeDates(kind) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const monday = new Date(today); monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+  const add = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  switch (kind) {
+    case "lastweek": return [add(monday, -7), add(monday, -1)];
+    case "last14": return [add(today, -13), today];
+    case "thismonth": return [new Date(today.getFullYear(), today.getMonth(), 1), today];
+    case "lastmonth": return [new Date(today.getFullYear(), today.getMonth() - 1, 1), new Date(today.getFullYear(), today.getMonth(), 0)];
+    case "custom": {
+      const f = $("reportFrom").value, t = $("reportTo").value;
+      if (!f || !t) return null;
+      const [a, b] = [new Date(f + "T00:00:00"), new Date(t + "T00:00:00")];
+      return a <= b ? [a, b] : [b, a];
+    }
+    default: return [monday, today];
+  }
+}
+
+async function openReport() {
+  S.reportOpen = true;
+  render();
+  window.scrollTo(0, 0);
+  const who = $("reportWho");
+  who.innerHTML = `<option value="${S.user.id}">${esc(S.user.name)} (me)</option>`;
+  if (S.user.isManager) {
+    try {
+      const team = await loadTeam();
+      who.innerHTML = `<option value="all">Everyone</option>` +
+        team.map((u) => `<option value="${u.id}" ${u.id === S.user.id ? "selected" : ""}>${esc(u.name)}${u.id === S.user.id ? " (me)" : ""}</option>`).join("");
+    } catch (e) { toast("Couldn't load the team list"); }
+  }
+  $("reportWhoField").hidden = !S.user.isManager;
+  const t = new Date();
+  $("reportFrom").value = ymd(new Date(t.getFullYear(), t.getMonth(), 1));
+  $("reportTo").value = ymd(t);
+}
+
+async function runReport() {
+  const range = rangeDates($("reportRange").value);
+  if (!range) return toast("Pick both dates");
+  const [from, to] = range;
+  const whoVal = $("reportWho").value;
+  const team = S.user.isManager ? await loadTeam().catch(() => []) : [];
+  const people = whoVal === "all" ? team : [team.find((u) => String(u.id) === whoVal) || { id: S.user.id, name: S.user.name }];
+  $("reportRun").disabled = true;
+  $("reportRun").textContent = "Loading…";
+  $("reportPrint").disabled = true;
+  try {
+    let sheets = [], jobs = {}, page = 1, more = true;
+    while (more && page <= 40) {
+      const json = await api("GET", "timesheets", { query: {
+        user_ids: people.map((p) => p.id).join(","), start_date: ymd(from), end_date: ymd(to),
+        on_the_clock: "both", limit: 200, page } });
+      sheets = sheets.concat(results(json, "timesheets"));
+      Object.assign(jobs, json.supplemental_data?.jobcodes || {});
+      more = !!json.more;
+      page++;
+    }
+    const jobName = (id) => {
+      const parts = []; let cur = id, n = 0;
+      while (jobs[cur] && n < 6) { parts.unshift(jobs[cur].name); cur = jobs[cur].parent_id; n++; }
+      return parts.length ? parts : (S.jobById.get(id)?.path.split(ARROW) || [`Job ${id}`]);
+    };
+    const now = new Date();
+    const rows = sheets.map((t) => {
+      const start = parseDate(t.start), end = parseDate(t.end);
+      const secs = start && end ? (end - start) / 1000 : start && !end && t.type !== "manual" ? (now - start) / 1000 : Number(t.duration) || 0;
+      const path = jobName(t.jobcode_id);
+      return { user: t.user_id, date: t.date || (start ? ymd(start) : ""), start, end, live: !end && t.type !== "manual",
+        manual: t.type === "manual", secs, client: path[0], sub: path.slice(1).join(ARROW), item: itemOf(t), notes: t.notes || "" };
+    }).sort((a, b) => (a.date + (a.start ? a.start.toISOString() : "")).localeCompare(b.date + (b.start ? b.start.toISOString() : "")));
+    $("reportOut").innerHTML = reportHTML(people, rows, from, to);
+    $("reportPrint").disabled = false;
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    $("reportRun").disabled = false;
+    $("reportRun").textContent = "Show report";
+  }
+}
+
+function reportHTML(people, rows, from, to) {
+  const hrs = (s) => (s / 3600).toFixed(2);
+  const fmtDay = (d) => new Date(d + "T00:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  const longDate = (d) => d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  const sumBy = (list, key) => {
+    const m = new Map();
+    for (const r of list) { const k = key(r) || "(none)"; m.set(k, (m.get(k) || 0) + r.secs); }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  };
+  const summaryTable = (title, entries, total) => `<table><thead><tr><th>${esc(title)}</th><th class="n">Hours</th></tr></thead><tbody>
+    ${entries.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${hrs(v)}</td></tr>`).join("")}
+    <tr class="total"><td>Total</td><td class="n">${hrs(total)}</td></tr></tbody></table>`;
+  const total = rows.reduce((a, r) => a + r.secs, 0);
+  let html = `<h1>Time report</h1>
+    <p class="meta">${esc(longDate(from))} – ${esc(longDate(to))} · ${people.length > 1 ? `${people.length} people` : esc(people[0]?.name || "")} · ${hrs(total)} hours · printed ${esc(new Date().toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</p>`;
+  if (people.length > 1) {
+    const byPerson = people.map((p) => [p.name, rows.filter((r) => r.user === p.id).reduce((a, r) => a + r.secs, 0)])
+      .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    html += `<h3><span>Everyone</span><span>${hrs(total)} h</span></h3>` + summaryTable("Person", byPerson, total) +
+      summaryTable("Client", sumBy(rows, (r) => r.client), total);
+  }
+  for (const p of people) {
+    const mine = rows.filter((r) => r.user === p.id);
+    if (people.length > 1 && !mine.length) continue;
+    const mt = mine.reduce((a, r) => a + r.secs, 0);
+    html += `<h3><span>${esc(p.name)}</span><span>${hrs(mt)} h</span></h3>`;
+    if (!mine.length) { html += `<p class="meta">No time in this range.</p>`; continue; }
+    html += `<div class="report-scroll"><table><thead><tr><th>Time</th><th>Client</th>${S.field ? `<th>${esc(S.field.name)}</th>` : ""}<th class="n">Hours</th></tr></thead><tbody>`;
+    let day = "";
+    for (const r of mine) {
+      if (r.date !== day) {
+        day = r.date;
+        const dt = mine.filter((x) => x.date === day).reduce((a, x) => a + x.secs, 0);
+        html += `<tr class="day"><td colspan="${S.field ? 3 : 2}">${esc(fmtDay(day))}</td><td class="n">${hrs(dt)}</td></tr>`;
+      }
+      const when = r.manual ? "Manual entry" : `${r.start ? esc(clock(r.start)) : ""}–${r.end ? esc(clock(r.end)) : "now"}`;
+      html += `<tr><td>${when}</td><td>${esc(r.client)}${r.sub ? `<div class="notes">${esc(r.sub)}</div>` : ""}${r.notes ? `<div class="notes">${esc(r.notes)}</div>` : ""}</td>
+        ${S.field ? `<td>${esc(r.item)}</td>` : ""}<td class="n">${hrs(r.secs)}</td></tr>`;
+    }
+    html += `<tr class="total"><td colspan="${S.field ? 3 : 2}">Total</td><td class="n">${hrs(mt)}</td></tr></tbody></table></div>`;
+    html += summaryTable("Client", sumBy(mine, (r) => r.client), mt);
+    if (S.field) html += summaryTable(S.field.name, sumBy(mine, (r) => r.item), mt);
+  }
+  return html;
+}
+
+$("reportRange").onchange = () => ($("reportCustom").hidden = $("reportRange").value !== "custom");
+$("reportRun").onclick = runReport;
+$("reportPrint").onclick = () => window.print();
+$("reportClose").onclick = () => { S.reportOpen = false; $("reportOut").innerHTML = ""; render(); };
 
 // ---------- startup ----------
 let lastRefresh = 0;
