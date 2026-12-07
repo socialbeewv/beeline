@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         },
         isBusyElsewhere: { [weak self] in self?.prompt.isShowing ?? false })
     private var updateTimer: Timer?
+    private var axWatch: Timer?
     private var detectTimer: Timer?
     private var syncTimer: Timer?
 
@@ -92,9 +93,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reloadConfig()
         clock.onChange = { [weak self] in self?.clockChanged() }
 
-        // Ask for Accessibility once (needed to read window titles).
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        // Accessibility (needed to read window titles): check quietly first. macOS's own prompt only
+        // shows when permission is actually missing, and at most once per version of Beeline.
+        if !AXIsProcessTrusted() {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+            if UserDefaults.standard.string(forKey: "axPromptedForBuild") != version {
+                UserDefaults.standard.set(version, forKey: "axPromptedForBuild")
+                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(options)
+            }
+            // Notice the moment it's switched on, without needing a restart.
+            axWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] t in
+                guard AXIsProcessTrusted() else { return }
+                t.invalidate()
+                Task { @MainActor in
+                    self?.axWatch = nil
+                    self?.rebuildMatcher()
+                    self?.clock.objectWillChange.send()
+                }
+            }
+        }
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appChanged(_:)),

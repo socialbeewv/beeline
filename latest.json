@@ -1,7 +1,7 @@
 {
-  "version": "0.10.4",
-  "build": 19,
+  "version": "0.10.5",
+  "build": 20,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "New: Time report\u2026 in the menu opens a printable report for you (or anyone, for managers)."
+  "notes": "Beeline now keeps its Accessibility permission across updates. Turn it on one last time after this update."
 }
