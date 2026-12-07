@@ -511,12 +511,14 @@ final class ClockController: ObservableObject {
     }
 
     /// Moves the start of the current timesheet, e.g. you arrived at 7:30 but clocked in at 7:47.
+    /// If the timesheet began with a switch, the previous timesheet's end moves with it, so the
+    /// two never overlap and no gap opens up.
     func adjustStart(to requested: Date) async {
         guard let old = since else { return }
         let start = min(requested, Date().addingTimeInterval(-60))
         guard abs(start.timeIntervalSince(old)) >= 30 else { return }
         await ensureFresh()
-        guard let qb, let open = openTimesheetId else {
+        guard let qb, let userId, let open = openTimesheetId else {
             since = start
             log.append([QBTime.iso(Date()), "local_adjust_start", current?.name ?? "", QBTime.iso(start), "ok"])
             onChange?()
@@ -524,21 +526,62 @@ final class ClockController: ObservableObject {
         }
         busy = true
         defer { busy = false }
+        var cf: [String: String] = [:]
+        if let field = serviceField, let item = serviceItem { cf[String(field.id)] = item }
+
+        // The timesheet that ended right when this one started (the client you switched from).
+        let earlier = (try? await qb.timesheets(userId: userId,
+                                                from: Calendar.current.date(byAdding: .day, value: -1, to: old) ?? old,
+                                                to: old)) ?? []
+        let previous = earlier.first { e in
+            e.id != open && e.end.map { abs($0.timeIntervalSince(old)) <= 90 } == true
+        }
+        if let previous, let prevStart = previous.start, start <= prevStart.addingTimeInterval(60) {
+            error = "That's before your previous timesheet started at \(ClockController.clockText(prevStart)). Pick a later time."
+            onChange?()
+            return
+        }
+        let prevCF: [String: String] = previous.map { p -> [String: String] in
+            guard let field = serviceField, let item = p.customfields[String(field.id)] else { return [:] }
+            return [String(field.id): item]
+        } ?? [:]
+
         do {
-            try await qb.updateStart(timesheetId: open, start: start)
+            if let previous, start < old {
+                // Earlier: shorten the previous timesheet first so the two don't overlap.
+                try await qb.updateEnd(timesheetId: previous.id, end: start, customfields: prevCF)
+                do {
+                    try await qb.updateStart(timesheetId: open, start: start, customfields: cf)
+                } catch {
+                    try? await qb.updateEnd(timesheetId: previous.id, end: old, customfields: prevCF)   // put it back
+                    throw error
+                }
+            } else {
+                try await qb.updateStart(timesheetId: open, start: start, customfields: cf)
+                if let previous {
+                    // Later: stretch the previous timesheet up to the new switch time.
+                    try? await qb.updateEnd(timesheetId: previous.id, end: start, customfields: prevCF)
+                }
+            }
             since = start
             error = nil
             retryAction = nil
             log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "",
-                         QBTime.iso(old) + " -> " + QBTime.iso(start), "ok"])
+                         QBTime.iso(old) + " -> " + QBTime.iso(start) + (previous != nil ? " (previous moved too)" : ""), "ok"])
         } catch {
             let msg = error.localizedDescription
-            self.error = msg.lowercased().contains("overlap")
-                ? "That start time overlaps your previous timesheet. Pick a later time."
+            self.error = msg.lowercased().contains("expectation failed") || msg.lowercased().contains("overlap")
+                ? "QuickBooks didn't accept \(ClockController.clockText(start)). It overlaps another timesheet; pick a later time."
                 : "Start time not changed: \(msg)"
             log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(start), "failed: \(msg)"])
         }
         onChange?()
+    }
+
+    static func clockText(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        return f.string(from: d)
     }
 
     /// One person's timesheet history (managers and admins only), with the service item filled in.

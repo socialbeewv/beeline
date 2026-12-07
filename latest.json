@@ -1,7 +1,7 @@
 {
-  "version": "0.10",
-  "build": 15,
+  "version": "0.10.1",
+  "build": 16,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Fix your start time: click the time under your client in the widget. Clock in from an earlier time: use \"Clock in from\" in the client list. New \"Are you clocked in?\" card if you've been on your Mac 5 minutes without clocking in."
+  "notes": "Fixes changing the start time after a switch: the client you switched from now ends at the new time too, so QuickBooks accepts it."
 }

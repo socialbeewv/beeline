@@ -423,10 +423,18 @@ struct QBTime {
     }
 
     /// Moves the start time of a timesheet (for example, you arrived at 7:30 but clocked in at 7:47).
-    func updateStart(timesheetId: Int, start: Date) async throws {
-        let json = try await call("PUT", "timesheets", body: ["data": [[
-            "id": timesheetId, "start": QBTime.iso(start)
-        ]]])
+    func updateStart(timesheetId: Int, start: Date, customfields: [String: String] = [:]) async throws {
+        var payload: [String: Any] = ["id": timesheetId, "start": QBTime.iso(start), "end": ""]
+        if !customfields.isEmpty { payload["customfields"] = customfields }
+        let json = try await call("PUT", "timesheets", body: ["data": [payload]])
+        _ = try checkItem(results(json, "timesheets").first)
+    }
+
+    /// Moves the end time of a finished timesheet (the other side of a switch).
+    func updateEnd(timesheetId: Int, end: Date, customfields: [String: String] = [:]) async throws {
+        var payload: [String: Any] = ["id": timesheetId, "end": QBTime.iso(end)]
+        if !customfields.isEmpty { payload["customfields"] = customfields }
+        let json = try await call("PUT", "timesheets", body: ["data": [payload]])
         _ = try checkItem(results(json, "timesheets").first)
     }
 
