@@ -215,7 +215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.promptLog.append([self.iso.string(from: Date()), "", "", "widget", "manual", option.name, self.clock.current?.name ?? ""])
                 // A task picked before clocking in carries into the clock-in.
                 let carry = self.clock.current == nil ? self.clock.task : nil
-                Task { await self.clock.switchTo(option, task: carry) }
+                let at = self.clock.takeClockInStart()
+                Task { await self.clock.switchTo(option, task: carry, at: at) }
             },
             onClockOut: { [weak self] in
                 guard let self else { return }

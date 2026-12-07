@@ -422,6 +422,14 @@ struct QBTime {
         return nil
     }
 
+    /// Moves the start time of a timesheet (for example, you arrived at 7:30 but clocked in at 7:47).
+    func updateStart(timesheetId: Int, start: Date) async throws {
+        let json = try await call("PUT", "timesheets", body: ["data": [[
+            "id": timesheetId, "start": QBTime.iso(start)
+        ]]])
+        _ = try checkItem(results(json, "timesheets").first)
+    }
+
     func updateNotes(timesheetId: Int, notes: String) async throws {
         let json = try await call("PUT", "timesheets", body: ["data": [[
             "id": timesheetId, "notes": notes

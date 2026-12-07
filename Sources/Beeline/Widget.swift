@@ -134,6 +134,8 @@ struct WidgetView: View {
     @State private var resizeStartWidth: Double?
     @State private var query = ""
     @State private var showHidden = false
+    @State private var editingStart = false
+    @State private var startDraft = Date()
     @FocusState private var searchFocused: Bool
     @FocusState private var notesFocused: Bool
 
@@ -157,6 +159,7 @@ struct WidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
+            if editingStart && clock.since != nil { startRow }
             if clock.pendingSwitch != nil
                 || (clock.current != nil && (clock.serviceField != nil || !clock.siblingOptions.isEmpty)) {
                 serviceRow
@@ -222,10 +225,20 @@ struct WidgetView: View {
                 if let e = clock.error {
                     Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
                 } else if let s = clock.since {
-                    TimelineView(.periodic(from: .now, by: 15)) { _ in
-                        Text("\(elapsed(s)) \u{00B7} since \(timeText(s))")
+                    Button {
+                        startDraft = s
+                        editingStart.toggle()
+                    } label: {
+                        TimelineView(.periodic(from: .now, by: 15)) { _ in
+                            HStack(spacing: 3) {
+                                Text("\(elapsed(s)) \u{00B7} since \(timeText(s))")
+                                Image(systemName: "pencil").font(.system(size: 9))
+                            }
                             .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .help("Change when you started")
                 } else {
                     Text(clock.isConnected ? "Pick a client to clock in" : "Sign in under Preferences to see your clients")
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
@@ -252,6 +265,7 @@ struct WidgetView: View {
                 picking.toggle()
                 query = ""
                 showHidden = false
+                clock.clockInStart = nil
                 if picking { Task { @MainActor in try? await Task.sleep(nanoseconds: 80_000_000); searchFocused = true } }
             } label: {
                 Text(picking ? "Done" : (clock.current == nil ? "Clock in" : "Switch"))
@@ -270,6 +284,40 @@ struct WidgetView: View {
                 .disabled(clock.busy)
             }
         }
+    }
+
+    // MARK: Start time fix (e.g. you got in at 7:30 but clocked in at 7:47)
+
+    private var startRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+            Text("Started at").font(.system(size: 12))
+            DatePicker("", selection: $startDraft, in: earliestStart...Date(), displayedComponents: .hourAndMinute)
+                .labelsHidden()
+                .datePickerStyle(.field)
+                .fixedSize()
+            Spacer(minLength: 4)
+            Button("Save") {
+                editingStart = false
+                let chosen = startDraft
+                Task { await clock.adjustStart(to: chosen) }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(clock.busy)
+            Button("Cancel") { editingStart = false }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(beeGold.opacity(0.18)))
+    }
+
+    /// The earliest time someone can move a start to: the start of the day the timesheet began.
+    private var earliestStart: Date {
+        let base = clock.since ?? Date()
+        return min(Calendar.current.startOfDay(for: base), Date().addingTimeInterval(-60))
     }
 
     // MARK: Service item row (QuickBooks "Service Item", plus other jobs under the same client)
@@ -362,6 +410,7 @@ struct WidgetView: View {
     private var picker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
+            if !showHidden { pickerStartRow }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
                 TextField(showHidden ? "Search hidden clients" : "Search clients", text: $query)
@@ -404,6 +453,40 @@ struct WidgetView: View {
                 Text("Hover a client to hide it").font(.system(size: 10)).foregroundStyle(.tertiary)
             }
         }
+    }
+
+    /// "Clock in from: Now / 7:30 AM", so a late clock-in can start at the real time.
+    private var pickerStartRow: some View {
+        let lower = min(clock.since.map { $0.addingTimeInterval(60) } ?? Calendar.current.startOfDay(for: Date()),
+                        Date().addingTimeInterval(-60))
+        return HStack(spacing: 6) {
+            Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(clock.current == nil ? "Clock in from" : "Switched at").font(.system(size: 12))
+            if clock.clockInStart == nil {
+                Text("Now").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button("Earlier\u{2026}") {
+                    clock.clockInStart = max(lower, Date().addingTimeInterval(-15 * 60))
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+            } else {
+                DatePicker("", selection: Binding(get: { clock.clockInStart ?? Date() },
+                                                  set: { clock.clockInStart = $0 }),
+                           in: lower...Date(), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                    .datePickerStyle(.field)
+                    .fixedSize()
+                Spacer()
+                Button("Now") { clock.clockInStart = nil }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7)
+            .fill(clock.clockInStart == nil ? Color.primary.opacity(0.06) : beeGold.opacity(0.18)))
     }
 
     private func choose(_ o: ClientOption) {

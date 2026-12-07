@@ -1,7 +1,7 @@
 {
-  "version": "0.9.1",
-  "build": 14,
+  "version": "0.10",
+  "build": 15,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Team view: click anyone to see their history (today, yesterday, this week, last week or last 30 days), with totals by client and service item and every timesheet with times and notes."
+  "notes": "Fix your start time: click the time under your client in the widget. Clock in from an earlier time: use \"Clock in from\" in the client list. New \"Are you clocked in?\" card if you've been on your Mac 5 minutes without clocking in."
 }

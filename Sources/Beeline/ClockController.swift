@@ -328,7 +328,9 @@ final class ClockController: ObservableObject {
             error = nil
             log.append([QBTime.iso(Date()), "clock_in", option.name + (item.map { " / \($0)" } ?? ""), QBTime.iso(at), "ok, timesheet \(newId)"])
         } catch {
-            self.error = "Not saved to QB Time: \(error.localizedDescription)"
+            self.error = error.localizedDescription.lowercased().contains("overlap")
+                ? "That start time overlaps an earlier timesheet. Pick a later time."
+                : "Not saved to QB Time: \(error.localizedDescription)"
             log.append([QBTime.iso(Date()), "switch", option.name, QBTime.iso(at), "failed: \(error.localizedDescription)"])
             retryAction = { [weak self] in await self?.switchTo(option, task: newTask, at: at, serviceItem: item) }
             await refresh()
@@ -493,6 +495,50 @@ final class ClockController: ObservableObject {
         guard current == nil, error == nil else { return }
         await switchTo(cur, task: keepTask, at: to, serviceItem: item)
         log.append([QBTime.iso(Date()), "away_removed", cur.name, QBTime.iso(from) + " to " + QBTime.iso(to), error == nil ? "ok" : "failed"])
+    }
+
+    // MARK: Fixing times
+
+    /// The start time to use for the next clock-in from the picker (nil = now). Set by the picker's
+    /// "Started at" control or by the "Are you clocked in?" card.
+    @Published var clockInStart: Date?
+
+    /// Returns the picker's start time and resets it to "now" for next time.
+    func takeClockInStart() -> Date {
+        defer { clockInStart = nil }
+        guard let s = clockInStart, s < Date() else { return Date() }
+        return s
+    }
+
+    /// Moves the start of the current timesheet, e.g. you arrived at 7:30 but clocked in at 7:47.
+    func adjustStart(to requested: Date) async {
+        guard let old = since else { return }
+        let start = min(requested, Date().addingTimeInterval(-60))
+        guard abs(start.timeIntervalSince(old)) >= 30 else { return }
+        await ensureFresh()
+        guard let qb, let open = openTimesheetId else {
+            since = start
+            log.append([QBTime.iso(Date()), "local_adjust_start", current?.name ?? "", QBTime.iso(start), "ok"])
+            onChange?()
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            try await qb.updateStart(timesheetId: open, start: start)
+            since = start
+            error = nil
+            retryAction = nil
+            log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "",
+                         QBTime.iso(old) + " -> " + QBTime.iso(start), "ok"])
+        } catch {
+            let msg = error.localizedDescription
+            self.error = msg.lowercased().contains("overlap")
+                ? "That start time overlaps your previous timesheet. Pick a later time."
+                : "Start time not changed: \(msg)"
+            log.append([QBTime.iso(Date()), "adjust_start", current?.name ?? "", QBTime.iso(start), "failed: \(msg)"])
+        }
+        onChange?()
     }
 
     /// One person's timesheet history (managers and admins only), with the service item filled in.

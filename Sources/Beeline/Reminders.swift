@@ -20,6 +20,8 @@ final class ReminderSettings: ObservableObject {
     @Published var endMinutes: Int { didSet { save("endMinutes", endMinutes) } }
     @Published var awayEnabled: Bool { didSet { save("awayEnabled", awayEnabled) } }
     @Published var awayMinutes: Int { didSet { save("awayMinutes", awayMinutes) } }
+    @Published var activeEnabled: Bool { didSet { save("activeEnabled", activeEnabled) } }
+    @Published var activeMinutes: Int { didSet { save("activeMinutes", activeMinutes) } }
 
     private init() {
         let d = UserDefaults.standard
@@ -35,6 +37,8 @@ final class ReminderSettings: ObservableObject {
         endMinutes = int("endMinutes", 17 * 60 + 30)
         awayEnabled = bool("awayEnabled", true)
         awayMinutes = int("awayMinutes", 10)
+        activeEnabled = bool("activeEnabled", true)
+        activeMinutes = int("activeMinutes", 5)
     }
 
     private func save(_ key: String, _ value: Any) {
@@ -80,12 +84,21 @@ struct NoticeView: View {
             if !message.isEmpty {
                 Text(message).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 8) {
-                ForEach(Array(buttons.enumerated()), id: \.offset) { index, b in
-                    if index == 0 {
-                        Button(b.title, action: b.action).buttonStyle(.borderedProminent).controlSize(.large)
-                    } else {
+            if buttons.count > 2, let first = buttons.first {
+                Button(first.title, action: first.action).buttonStyle(.borderedProminent).controlSize(.large)
+                HStack(spacing: 8) {
+                    ForEach(Array(buttons.dropFirst().enumerated()), id: \.offset) { _, b in
                         Button(b.title, action: b.action).controlSize(.large)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(Array(buttons.enumerated()), id: \.offset) { index, b in
+                        if index == 0 {
+                            Button(b.title, action: b.action).buttonStyle(.borderedProminent).controlSize(.large)
+                        } else {
+                            Button(b.title, action: b.action).controlSize(.large)
+                        }
                     }
                 }
             }
@@ -166,6 +179,9 @@ final class Reminders {
     private var lastEndDay = ""
     private var endSnoozeUntil: Date?
     private var awayStart: Date?
+    /// When the person started using the Mac without being clocked in (reset by a break or a clock-in).
+    private var activeSince: Date?
+    private var activeSnoozeUntil: Date?
 
     private let dayFormat: DateFormatter = {
         let f = DateFormatter()
@@ -201,9 +217,27 @@ final class Reminders {
 
     /// Called every 30 seconds.
     func tick(_ now: Date = Date()) {
-        guard clock.isConnected, !notice.isShowing, !isBusyElsewhere(), idleSeconds < 120 else { return }
+        guard clock.isConnected else { activeSince = nil; return }
+        let idle = idleSeconds
+        // Track steady use of the Mac while not clocked in. A 5-minute break starts the count over.
+        if clock.current != nil || clock.pendingSwitch != nil || idle >= 300 {
+            activeSince = nil
+        } else if activeSince == nil, idle < 60 {
+            activeSince = now.addingTimeInterval(-idle)
+        }
+        guard !notice.isShowing, !isBusyElsewhere(), idle < 120 else { return }
         let today = dayFormat.string(from: now)
         let minutes = ReminderSettings.minutes(from: now)
+
+        // "Are you clocked in?" after a few minutes of use without being clocked in.
+        if settings.activeEnabled, clock.current == nil, clock.pendingSwitch == nil, let start = activeSince,
+           isWorkday(now), dayOff != today, minutes >= 5 * 60,
+           !(settings.endEnabled && minutes >= settings.endMinutes),
+           now.timeIntervalSince(start) >= Double(settings.activeMinutes * 60),
+           activeSnoozeUntil.map({ now >= $0 }) ?? true {
+            showAreYouClockedIn(since: start, today: today, now: now)
+            return
+        }
 
         // Morning clock-in nudge.
         if settings.morningEnabled, clock.current == nil, isWorkday(now), dayOff != today,
@@ -286,6 +320,7 @@ final class Reminders {
     private func showMorning(today: String, reason: String?) {
         lastMorningDay = today
         morningSnoozeUntil = nil
+        activeSnoozeUntil = Date().addingTimeInterval(Double(settings.activeMinutes * 60))
         var buttons: [NoticeButton] = []
         if let recent = clock.recentOptions.first {
             buttons.append(NoticeButton(title: "Clock in: \(recent.client)") { [weak self] in
@@ -300,6 +335,30 @@ final class Reminders {
         buttons.append(NoticeButton(title: "Off today") { [weak self] in self?.dayOff = today })
         notice.show(title: reason == "wake" ? "Welcome back! Ready to clock in?" : "Good morning! Time to clock in.",
                     message: "You're not clocked in to QuickBooks Time yet.",
+                    buttons: buttons)
+    }
+
+    private func showAreYouClockedIn(since start: Date, today: String, now: Date) {
+        lastMorningDay = today                     // replaces the morning nudge for today
+        activeSnoozeUntil = now.addingTimeInterval(Double(settings.activeMinutes * 60))   // ask again if ignored
+        let from = clockFormat.string(from: start)
+        var buttons: [NoticeButton] = []
+        if let recent = clock.recentOptions.first {
+            buttons.append(NoticeButton(title: "Clock in: \(recent.client), from \(from)") { [weak self] in
+                Task { await self?.clock.switchTo(recent, at: start) }
+            })
+        }
+        buttons.append(NoticeButton(title: "Pick a client (from \(from))") { [weak self] in
+            self?.clock.clockInStart = start
+            self?.openPicker()
+        })
+        buttons.append(NoticeButton(title: "Not working (1 hr)") { [weak self] in
+            self?.activeSince = nil
+            self?.activeSnoozeUntil = Date().addingTimeInterval(3600)
+        })
+        buttons.append(NoticeButton(title: "Done for today") { [weak self] in self?.dayOff = today })
+        notice.show(title: "Are you clocked in?",
+                    message: "You've been on your Mac since \(from) and aren't clocked in to QuickBooks Time.",
                     buttons: buttons)
     }
 

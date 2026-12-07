@@ -98,6 +98,15 @@ struct PreferencesView: View {
                     DatePicker("Morning reminder time", selection: minutesBinding(\.morningMinutes), displayedComponents: .hourAndMinute)
                 }
                 Toggle("Ask me to clock in when I come back to my Mac in the morning", isOn: $reminders.wakeEnabled)
+                Toggle("Ask \"Are you clocked in?\" when I'm using my Mac but not clocked in", isOn: $reminders.activeEnabled)
+                if reminders.activeEnabled {
+                    Picker("Ask after I've been working for", selection: $reminders.activeMinutes) {
+                        Text("3 minutes").tag(3)
+                        Text("5 minutes").tag(5)
+                        Text("10 minutes").tag(10)
+                        Text("15 minutes").tag(15)
+                    }
+                }
                 Toggle("Check in while I'm clocked in (\"Still on this client?\")", isOn: $reminders.checkInEnabled)
                 if reminders.checkInEnabled {
                     Picker("Check in every", selection: $reminders.checkInMinutes) {
