@@ -19,11 +19,52 @@ final class WidgetSettings: ObservableObject {
         didSet { UserDefaults.standard.set(opacity, forKey: "widgetOpacity") }
     }
 
+    /// Text color for the widget as "#RRGGBB"; empty means automatic (follows light/dark mode).
+    @Published var textColorHex: String {
+        didSet { UserDefaults.standard.set(textColorHex, forKey: "widgetTextColor") }
+    }
+
+    var textColor: Color? { Color(hex: textColorHex) }
+
+    struct ColorPreset: Identifiable {
+        let name: String
+        let hex: String
+        var id: String { name }
+    }
+
+    static let textColorPresets: [ColorPreset] = [
+        ColorPreset(name: "Automatic", hex: ""), ColorPreset(name: "White", hex: "#FFFFFF"),
+        ColorPreset(name: "Black", hex: "#111111"), ColorPreset(name: "Gold", hex: "#F2B92E"),
+        ColorPreset(name: "Orange", hex: "#FF9F43"), ColorPreset(name: "Pink", hex: "#FF6FAE"),
+        ColorPreset(name: "Purple", hex: "#B58CFF"), ColorPreset(name: "Blue", hex: "#5AB2FF"),
+        ColorPreset(name: "Green", hex: "#5FD38A"),
+    ]
+
     private init() {
+        textColorHex = UserDefaults.standard.string(forKey: "widgetTextColor") ?? ""
         let w = UserDefaults.standard.double(forKey: "widgetWidth")
         width = w == 0 ? 360 : min(max(w, WidgetSettings.minWidth), WidgetSettings.maxWidth)
         let o = UserDefaults.standard.double(forKey: "widgetOpacity")
         opacity = o == 0 ? 1.0 : min(max(o, 0.3), 1.0)
+    }
+}
+
+extension Color {
+    /// "#RRGGBB" to a color; nil for anything else (including empty = automatic).
+    init?(hex: String) {
+        var t = hex.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("#") { t.removeFirst() }
+        guard t.count == 6, let v = UInt32(t, radix: 16) else { return nil }
+        self.init(.sRGB, red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255,
+                  blue: Double(v & 0xFF) / 255, opacity: 1)
+    }
+
+    /// This color as "#RRGGBB" (sRGB).
+    var hexString: String {
+        guard let c = NSColor(self).usingColorSpace(.sRGB) else { return "" }
+        let r = Int((c.redComponent * 255).rounded()), g = Int((c.greenComponent * 255).rounded()),
+            b = Int((c.blueComponent * 255).rounded())
+        return String(format: "#%02X%02X%02X", r, g, b)
     }
 }
 
@@ -176,6 +217,7 @@ struct WidgetView: View {
             }
             if picking { picker }
         }
+        .foregroundStyle(settings.textColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(HierarchicalShapeStyle.primary))
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(width: settings.width)

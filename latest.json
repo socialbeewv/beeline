@@ -1,7 +1,7 @@
 {
-  "version": "0.10.5",
-  "build": 20,
+  "version": "0.10.6",
+  "build": 21,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Beeline now keeps its Accessibility permission across updates. Turn it on one last time after this update."
+  "notes": "New: pick the widget's text color in Preferences \u2192 Widget."
 }

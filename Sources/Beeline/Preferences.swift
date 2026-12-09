@@ -146,6 +146,37 @@ struct PreferencesView: View {
                     Text("You can also drag the grip in the widget's bottom-right corner.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Text color")
+                    HStack(spacing: 8) {
+                        ForEach(WidgetSettings.textColorPresets) { preset in
+                            Button {
+                                widgetSettings.textColorHex = preset.hex
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color(hex: preset.hex) ?? Color.primary.opacity(0.15))
+                                        .frame(width: 22, height: 22)
+                                    if preset.hex.isEmpty {
+                                        Text("A").font(.system(size: 11, weight: .bold))
+                                    }
+                                    Circle()
+                                        .stroke(widgetSettings.textColorHex.uppercased() == preset.hex ? beeGold : Color.secondary.opacity(0.4),
+                                                lineWidth: widgetSettings.textColorHex.uppercased() == preset.hex ? 3 : 1)
+                                        .frame(width: 24, height: 24)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help(preset.name)
+                        }
+                        ColorPicker("Custom", selection: Binding(
+                            get: { widgetSettings.textColor ?? .primary },
+                            set: { widgetSettings.textColorHex = $0.hexString }),
+                            supportsOpacity: false)
+                    }
+                    Text("Changes the words in the desktop widget. Automatic follows light and dark mode.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Reset widget position", action: onResetWidgetPosition)
             }
 
