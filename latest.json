@@ -1,7 +1,7 @@
 {
-  "version": "0.10.6",
-  "build": 21,
+  "version": "0.11",
+  "build": 22,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "New: pick the widget's text color in Preferences \u2192 Widget."
+  "notes": "New: Widget colors. Pick a theme or change any color: all text, client name, timer, service item, notes, client list, Switch button text and color, clock-out and Update buttons, highlights, background and boxes."
 }

@@ -19,29 +19,91 @@ final class WidgetSettings: ObservableObject {
         didSet { UserDefaults.standard.set(opacity, forKey: "widgetOpacity") }
     }
 
-    /// Text color for the widget as "#RRGGBB"; empty means automatic (follows light/dark mode).
-    @Published var textColorHex: String {
-        didSet { UserDefaults.standard.set(textColorHex, forKey: "widgetTextColor") }
+    /// Every widget color someone can change. Missing = Beeline's default.
+    enum ThemeKey: String, CaseIterable, Identifiable {
+        case allText, clientName, time, serviceItem, notes, clientList
+        case switchText, switchButton, stopButton, updateButton
+        case accent, background, rows
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .allText: return "All text"
+            case .clientName: return "Client name"
+            case .time: return "Timer and start time"
+            case .serviceItem: return "Service item"
+            case .notes: return "Notes"
+            case .clientList: return "Client list"
+            case .switchText: return "Switch button text"
+            case .switchButton: return "Switch button color"
+            case .stopButton: return "Clock-out button"
+            case .updateButton: return "Update button"
+            case .accent: return "Highlights and border"
+            case .background: return "Widget background"
+            case .rows: return "Service item and notes boxes"
+            }
+        }
+        var group: String {
+            switch self {
+            case .allText, .clientName, .time, .serviceItem, .notes, .clientList: return "Text"
+            case .switchText, .switchButton, .stopButton, .updateButton: return "Buttons"
+            case .accent, .background, .rows: return "Background and highlights"
+            }
+        }
     }
 
-    var textColor: Color? { Color(hex: textColorHex) }
+    /// Chosen colors as "#RRGGBB" by ThemeKey.
+    @Published var theme: [String: String] {
+        didSet { UserDefaults.standard.set(theme, forKey: "widgetTheme") }
+    }
 
-    struct ColorPreset: Identifiable {
+    func color(_ key: ThemeKey) -> Color? { theme[key.rawValue].flatMap { Color(hex: $0) } }
+    func setColor(_ key: ThemeKey, _ color: Color?) { theme[key.rawValue] = color?.hexString }
+
+    /// A text color, falling back to "All text" and then to Beeline's default.
+    func textStyle(_ key: ThemeKey, secondary: Bool = false) -> AnyShapeStyle {
+        if let c = color(key) { return AnyShapeStyle(c) }
+        if key != .allText, let c = color(.allText) { return AnyShapeStyle(secondary ? c.opacity(0.7) : c) }
+        return secondary ? AnyShapeStyle(HierarchicalShapeStyle.secondary) : AnyShapeStyle(HierarchicalShapeStyle.primary)
+    }
+
+    var accent: Color { color(.accent) ?? beeGold }
+    var rowFill: Color { color(.rows) ?? Color.primary.opacity(0.06) }
+
+    struct ThemePreset: Identifiable {
         let name: String
-        let hex: String
+        let colors: [ThemeKey: String]
         var id: String { name }
     }
 
-    static let textColorPresets: [ColorPreset] = [
-        ColorPreset(name: "Automatic", hex: ""), ColorPreset(name: "White", hex: "#FFFFFF"),
-        ColorPreset(name: "Black", hex: "#111111"), ColorPreset(name: "Gold", hex: "#F2B92E"),
-        ColorPreset(name: "Orange", hex: "#FF9F43"), ColorPreset(name: "Pink", hex: "#FF6FAE"),
-        ColorPreset(name: "Purple", hex: "#B58CFF"), ColorPreset(name: "Blue", hex: "#5AB2FF"),
-        ColorPreset(name: "Green", hex: "#5FD38A"),
+    static let themePresets: [ThemePreset] = [
+        ThemePreset(name: "Beeline (default)", colors: [:]),
+        ThemePreset(name: "Midnight", colors: [.allText: "#F4ECD8", .background: "#16140F", .rows: "#2A261D",
+                                               .accent: "#F2B92E", .switchButton: "#F2B92E", .switchText: "#1B1608"]),
+        ThemePreset(name: "Paper", colors: [.allText: "#1B1B1B", .background: "#FAF7EF", .rows: "#EFE9DA",
+                                            .accent: "#C8901A", .switchButton: "#1B1B1B", .switchText: "#FFFFFF"]),
+        ThemePreset(name: "Ocean", colors: [.allText: "#EAF6FF", .background: "#0F2233", .rows: "#183449",
+                                            .accent: "#5AB2FF", .switchButton: "#5AB2FF", .switchText: "#0F2233",
+                                            .serviceItem: "#9AD3FF", .stopButton: "#FF6B5B"]),
+        ThemePreset(name: "Forest", colors: [.allText: "#ECF7EE", .background: "#132219", .rows: "#1D3325",
+                                             .accent: "#5FD38A", .switchButton: "#5FD38A", .switchText: "#132219"]),
+        ThemePreset(name: "Blossom", colors: [.allText: "#3A1630", .background: "#FFF0F6", .rows: "#FFE0EC",
+                                              .accent: "#E2558F", .switchButton: "#E2558F", .switchText: "#FFFFFF"]),
+        ThemePreset(name: "High contrast", colors: [.allText: "#FFFFFF", .background: "#000000", .rows: "#222222",
+                                                    .accent: "#FFD400", .switchButton: "#FFD400", .switchText: "#000000",
+                                                    .time: "#FFFFFF", .stopButton: "#FF4040"]),
     ]
 
+    func apply(_ preset: ThemePreset) {
+        theme = Dictionary(uniqueKeysWithValues: preset.colors.map { ($0.key.rawValue, $0.value) })
+    }
+
     private init() {
-        textColorHex = UserDefaults.standard.string(forKey: "widgetTextColor") ?? ""
+        var saved = UserDefaults.standard.dictionary(forKey: "widgetTheme") as? [String: String] ?? [:]
+        if saved.isEmpty, let old = UserDefaults.standard.string(forKey: "widgetTextColor"), !old.isEmpty {
+            saved[ThemeKey.allText.rawValue] = old   // carry over the 0.10.6 text color
+        }
+        theme = saved
         let w = UserDefaults.standard.double(forKey: "widgetWidth")
         width = w == 0 ? 360 : min(max(w, WidgetSettings.minWidth), WidgetSettings.maxWidth)
         let o = UserDefaults.standard.double(forKey: "widgetOpacity")
@@ -65,6 +127,20 @@ extension Color {
         let r = Int((c.redComponent * 255).rounded()), g = Int((c.greenComponent * 255).rounded()),
             b = Int((c.blueComponent * 255).rounded())
         return String(format: "#%02X%02X%02X", r, g, b)
+    }
+}
+
+/// A filled, rounded button whose colors come from the widget theme.
+struct ThemedButtonStyle: ButtonStyle {
+    let fill: Color
+    let text: AnyShapeStyle
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(text)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(fill.opacity(configuration.isPressed ? 0.75 : 1)))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -133,17 +209,19 @@ struct ClientRow: View {
     let onPick: () -> Void
     let onToggleHidden: () -> Void
     @State private var hovering = false
+    @ObservedObject private var settings = WidgetSettings.shared
 
     var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(option.client).font(.system(size: 12, weight: isCurrent ? .bold : .medium)).lineLimit(1)
+                    .foregroundStyle(settings.textStyle(.clientList))
                 if let sub = option.subtask {
-                    Text(sub).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(sub).font(.system(size: 10.5)).foregroundStyle(settings.textStyle(.clientList, secondary: true)).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
-            if isCurrent { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(beeGold) }
+            if isCurrent { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(WidgetSettings.shared.accent) }
             if hovering || hidden {
                 Button(action: onToggleHidden) {
                     Image(systemName: hidden ? "eye" : "eye.slash").font(.system(size: 11))
@@ -154,7 +232,7 @@ struct ClientRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? beeGold.opacity(0.18) : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? WidgetSettings.shared.accent.opacity(0.18) : Color.clear))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { if !hidden { onPick() } }
@@ -213,21 +291,25 @@ struct WidgetView: View {
                 notesRow
             }
             if let s = updater.status {
-                Text(s).font(.system(size: 11)).foregroundStyle(beeGold)
+                Text(s).font(.system(size: 11)).foregroundStyle(WidgetSettings.shared.accent)
             }
             if picking { picker }
         }
-        .foregroundStyle(settings.textColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(HierarchicalShapeStyle.primary))
+        .foregroundStyle(settings.textStyle(.allText))
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(width: settings.width)
         .background(
             ZStack {
-                RoundedRectangle(cornerRadius: 14).fill(.regularMaterial)
+                if let bg = settings.color(.background) {
+                    RoundedRectangle(cornerRadius: 14).fill(bg)
+                } else {
+                    RoundedRectangle(cornerRadius: 14).fill(.regularMaterial)
+                }
                 WindowDragArea()
             }
         )
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(beeGold.opacity(0.45), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(WidgetSettings.shared.accent.opacity(0.45), lineWidth: 1))
         .overlay(alignment: .bottomTrailing) {
             ResizeGrip(
                 onResize: { dx in
@@ -247,7 +329,7 @@ struct WidgetView: View {
             showHidden = false
             Task { @MainActor in try? await Task.sleep(nanoseconds: 80_000_000); searchFocused = true }
         }
-        .tint(beeGold)
+        .tint(WidgetSettings.shared.accent)
     }
 
     // MARK: Header
@@ -267,6 +349,7 @@ struct WidgetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(clock.current?.client ?? "Not clocked in")
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(settings.textStyle(.clientName))
                     .lineLimit(1)
                 if let e = clock.error {
                     Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
@@ -281,7 +364,7 @@ struct WidgetView: View {
                                 Text("\(elapsed(s)) \u{00B7} since \(timeText(s))")
                                 Image(systemName: "pencil").font(.system(size: 9))
                             }
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .font(.system(size: 11)).foregroundStyle(settings.textStyle(.time, secondary: true))
                         }
                     }
                     .buttonStyle(.plain)
@@ -297,8 +380,8 @@ struct WidgetView: View {
             if updater.available != nil && updater.status == nil {
                 Button("Update") { updater.promptInstall() }
                     .font(.system(size: 11, weight: .bold))
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .buttonStyle(ThemedButtonStyle(fill: settings.color(.updateButton) ?? settings.accent,
+                                                   text: AnyShapeStyle(Color.black.opacity(0.85))))
                     .help("A new version of Beeline is ready")
             }
 
@@ -318,13 +401,14 @@ struct WidgetView: View {
                 Text(picking ? "Done" : (clock.current == nil ? "Clock in" : "Switch"))
                     .font(.system(size: 12, weight: .semibold))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(ThemedButtonStyle(fill: settings.color(.switchButton) ?? Color.primary.opacity(0.12),
+                                           text: settings.color(.switchText).map { AnyShapeStyle($0) } ?? settings.textStyle(.allText)))
             .disabled(clock.busy)
 
             if clock.current != nil {
                 Button(action: onClockOut) {
                     Image(systemName: "stop.circle.fill").font(.system(size: 18))
+                        .foregroundStyle(settings.color(.stopButton) ?? settings.accent)
                 }
                 .buttonStyle(.borderless)
                 .help("Clock out")
@@ -365,7 +449,7 @@ struct WidgetView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 7).fill(beeGold.opacity(0.18)))
+        .background(RoundedRectangle(cornerRadius: 7).fill(WidgetSettings.shared.accent.opacity(0.18)))
     }
 
     /// "Here's what will change" before Beeline shortens or removes earlier timesheets.
@@ -385,7 +469,7 @@ struct WidgetView: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7).fill(beeGold.opacity(0.18)))
+        .background(RoundedRectangle(cornerRadius: 7).fill(WidgetSettings.shared.accent.opacity(0.18)))
     }
 
     private func saveStart() {
@@ -417,7 +501,7 @@ struct WidgetView: View {
             if let pending = clock.pendingSwitch {
                 Text("Pick a service item to clock in to \(pending.client)")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(beeGold)
+                    .foregroundStyle(WidgetSettings.shared.accent)
             }
             HStack(spacing: 8) {
                 Image(systemName: "tag").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
@@ -441,9 +525,14 @@ struct WidgetView: View {
                         }
                     }
                 } label: {
-                    Text(serviceLabel).font(.system(size: 12))
+                    HStack(spacing: 4) {
+                        Text(serviceLabel).font(.system(size: 12))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(settings.color(.serviceItem).map { AnyShapeStyle($0) } ?? AnyShapeStyle(settings.accent))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .fixedSize()
                 .disabled(clock.busy)
                 Spacer()
@@ -456,7 +545,7 @@ struct WidgetView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7)
-                .fill(clock.pendingSwitch != nil ? beeGold.opacity(0.18) : Color.primary.opacity(0.06)))
+                .fill(clock.pendingSwitch != nil ? WidgetSettings.shared.accent.opacity(0.18) : WidgetSettings.shared.rowFill))
         }
     }
 
@@ -479,6 +568,7 @@ struct WidgetView: View {
             TextField("What are you working on? (Return saves)", text: $clock.notesDraft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
+                .foregroundStyle(settings.textStyle(.notes))
                 .focused($notesFocused)
                 .onSubmit { Task { await clock.saveNotes() } }
                 .onChange(of: clock.notesDraft) { _ in clock.notesEdited() }
@@ -487,12 +577,12 @@ struct WidgetView: View {
                 }
             Image(systemName: clock.notesSaved ? "checkmark.circle.fill" : "pencil.circle")
                 .font(.system(size: 12))
-                .foregroundStyle(clock.notesSaved ? beeGold : Color.secondary)
+                .foregroundStyle(clock.notesSaved ? WidgetSettings.shared.accent : Color.secondary)
                 .help(clock.notesSaved ? "Saved to the timesheet" : "Press Return to save")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 7).fill(WidgetSettings.shared.rowFill))
     }
 
     // MARK: Client picker (search + hide/unhide)
@@ -513,7 +603,7 @@ struct WidgetView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 7).fill(WidgetSettings.shared.rowFill))
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -595,7 +685,7 @@ struct WidgetView: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 7)
-            .fill(clock.clockInStart == nil ? Color.primary.opacity(0.06) : beeGold.opacity(0.18)))
+            .fill(clock.clockInStart == nil ? WidgetSettings.shared.rowFill : WidgetSettings.shared.accent.opacity(0.18)))
         .onAppear { if let d = clock.clockInStart { pickerText = timeText(d) } }
         .onChange(of: clock.clockInStart) { d in if let d { pickerText = timeText(d) } }
     }

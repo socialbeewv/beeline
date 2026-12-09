@@ -146,38 +146,30 @@ struct PreferencesView: View {
                     Text("You can also drag the grip in the widget's bottom-right corner.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Button("Reset widget position", action: onResetWidgetPosition)
+            }
+
+            Section("Widget colors") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Text color")
-                    HStack(spacing: 8) {
-                        ForEach(WidgetSettings.textColorPresets) { preset in
-                            Button {
-                                widgetSettings.textColorHex = preset.hex
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color(hex: preset.hex) ?? Color.primary.opacity(0.15))
-                                        .frame(width: 22, height: 22)
-                                    if preset.hex.isEmpty {
-                                        Text("A").font(.system(size: 11, weight: .bold))
-                                    }
-                                    Circle()
-                                        .stroke(widgetSettings.textColorHex.uppercased() == preset.hex ? beeGold : Color.secondary.opacity(0.4),
-                                                lineWidth: widgetSettings.textColorHex.uppercased() == preset.hex ? 3 : 1)
-                                        .frame(width: 24, height: 24)
-                                }
+                    Text("Themes")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(WidgetSettings.themePresets) { preset in
+                                Button(preset.name) { widgetSettings.apply(preset) }
+                                    .controlSize(.small)
                             }
-                            .buttonStyle(.plain)
-                            .help(preset.name)
                         }
-                        ColorPicker("Custom", selection: Binding(
-                            get: { widgetSettings.textColor ?? .primary },
-                            set: { widgetSettings.textColorHex = $0.hexString }),
-                            supportsOpacity: false)
                     }
-                    Text("Changes the words in the desktop widget. Automatic follows light and dark mode.")
+                    Text("Pick a theme to start from, then change any color below. Changes show in the widget right away.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Reset widget position", action: onResetWidgetPosition)
+                ForEach(["Text", "Buttons", "Background and highlights"], id: \.self) { group in
+                    Text(group).font(.subheadline.weight(.semibold)).padding(.top, 4)
+                    ForEach(WidgetSettings.ThemeKey.allCases.filter { $0.group == group }) { key in
+                        ThemeColorRow(key: key, settings: widgetSettings)
+                    }
+                }
+                Button("Reset all colors") { widgetSettings.theme = [:] }
             }
 
             Section("Clients and logs") {
@@ -226,5 +218,42 @@ final class PreferencesController {
         w.center()
         w.makeKeyAndOrderFront(nil)
         window = w
+    }
+}
+
+
+/// One "label  [color]  reset" line in Preferences → Widget colors.
+struct ThemeColorRow: View {
+    let key: WidgetSettings.ThemeKey
+    @ObservedObject var settings: WidgetSettings
+
+    var body: some View {
+        HStack {
+            Text(key.label)
+            Spacer()
+            if settings.color(key) == nil {
+                Text(key == .allText ? "Automatic" : "Default").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button {
+                    settings.setColor(key, nil)
+                } label: {
+                    Image(systemName: "arrow.uturn.backward.circle")
+                }
+                .buttonStyle(.borderless)
+                .help("Back to default")
+            }
+            ColorPicker("", selection: Binding(
+                get: { settings.color(key) ?? defaultColor },
+                set: { settings.setColor(key, $0) }), supportsOpacity: false)
+                .labelsHidden()
+        }
+    }
+
+    private var defaultColor: Color {
+        switch key {
+        case .accent, .serviceItem, .stopButton, .updateButton: return beeGold
+        case .background: return Color(nsColor: .windowBackgroundColor)
+        default: return Color(nsColor: .labelColor)
+        }
     }
 }
