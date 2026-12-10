@@ -1,7 +1,7 @@
 {
-  "version": "0.11",
-  "build": 22,
+  "version": "0.12",
+  "build": 23,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "New: Widget colors. Pick a theme or change any color: all text, client name, timer, service item, notes, client list, Switch button text and color, clock-out and Update buttons, highlights, background and boxes."
+  "notes": "Admins: Manage service items\u2026 in the menu adds, renames, removes and restores service items in QuickBooks."
 }

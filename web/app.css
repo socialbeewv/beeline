@@ -118,3 +118,11 @@ select:focus, input:focus, textarea:focus { outline: 2px solid var(--gold-dim); 
   .report h3 { break-after: avoid; }
   .report tr { break-inside: avoid; }
 }
+
+/* Service items */
+.item-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+.item-row:first-child { border-top: 0; }
+.item-row .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item-row .btn { padding: 6px 10px; font-size: 13px; }
+.item-row.archived .name { color: var(--muted); text-decoration: line-through; }
+details summary { cursor: pointer; color: var(--muted); margin-top: 14px; }

@@ -3,7 +3,7 @@
 "use strict";
 
 const ORIGIN = location.origin;
-const KEY = { creds: "beeline.creds", verifier: "beeline.verifier", recent: "beeline.recent",
+const KEY = { creds: "beeline.creds", verifier: "beeline.verifier", qbo: "beeline.qbo", qboVerifier: "beeline.qboVerifier", recent: "beeline.recent",
   itemByJob: "beeline.itemByJob", lastItem: "beeline.lastItem" };
 const ARROW = " › ";
 
@@ -426,8 +426,9 @@ let tickTimer = null;
 function render() {
   const signedIn = !!S.creds && !!S.user;
   $("loading").hidden = !S.starting;
-  $("signedIn").hidden = !signedIn || S.reportOpen;
+  $("signedIn").hidden = !signedIn || S.reportOpen || S.itemsOpen;
   $("reportScreen").hidden = !signedIn || !S.reportOpen;
+  $("itemsScreen").hidden = !signedIn || !S.itemsOpen;
   $("menuBtn").hidden = !signedIn;
   $("signedOut").hidden = signedIn || S.starting;
   if (signedIn) { renderStatus(); renderToday(); }
@@ -636,11 +637,13 @@ function openMenu() {
   openSheet(`
     <h2>${esc(S.user.name)}</h2>
     <button class="btn big" id="reportBtn">Time report</button>
+    ${S.user.isManager ? `<button class="btn big" id="itemsBtn">Service items</button>` : ""}
     <button class="btn big" id="reloadBtn">Refresh</button>
     <button class="btn big danger" id="signOutBtn">Sign out on this phone</button>
     <p class="muted small" style="margin-top:16px">Tip: add Beeline to your home screen. On iPhone, tap Share, then Add to Home Screen. On Android, tap the menu, then Add to Home screen.</p>`);
   $("reloadBtn").onclick = () => { closeSheet(); refresh(true); };
   $("reportBtn").onclick = () => { closeSheet(); openReport(); };
+  if ($("itemsBtn")) $("itemsBtn").onclick = () => { closeSheet(); openItems(); };
   $("signOutBtn").onclick = signOut;
 }
 
@@ -793,6 +796,191 @@ $("reportRun").onclick = runReport;
 $("reportPrint").onclick = () => window.print();
 $("reportClose").onclick = () => { S.reportOpen = false; $("reportOut").innerHTML = ""; render(); };
 
+// ---------- service items (admins, QuickBooks Online) ----------
+const Q = { creds: null, items: [], accounts: [], incomeAccount: null };
+
+function setQbo(b) {
+  Q.creds = { access: b.access_token, refresh: b.refresh_token || Q.creds?.refresh,
+    expires: Date.now() + (Number(b.expires_in) || 3600) * 1000, realm: b.realm_id || Q.creds?.realm };
+  save(KEY.qbo, Q.creds);
+}
+
+async function qboRefresh() {
+  if (!Q.creds?.refresh) return false;
+  const r = await fetch(`${ORIGIN}/qbo/refresh`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ refresh_token: Q.creds.refresh }) });
+  if (!r.ok) return false;
+  setQbo(await r.json());
+  return true;
+}
+
+async function qbo(method, kind, { query, body } = {}, retried = false) {
+  if (Q.creds.expires - Date.now() < 120000) await qboRefresh().catch(() => {});
+  const qs = new URLSearchParams({ minorversion: "75" });
+  if (query) qs.set("query", query);
+  const init = { method, headers: { authorization: "Bearer " + Q.creds.access } };
+  if (body) { init.headers["content-type"] = "application/json"; init.body = JSON.stringify(body); }
+  const r = await fetch(`${ORIGIN}/qbo/api/v3/company/${Q.creds.realm}/${kind}?${qs}`, init);
+  if (r.status === 401 && !retried) {
+    if (await qboRefresh().catch(() => false)) return qbo(method, kind, { query, body }, true);
+    drop(KEY.qbo); Q.creds = null;
+    throw new Error("Your QuickBooks Online connection expired. Connect again.");
+  }
+  const json = await r.json().catch(() => ({}));
+  const fault = json?.Fault?.Error?.[0];
+  if (!r.ok || fault) throw new Error(fault ? (fault.Detail || fault.Message) : `QuickBooks Online answered ${r.status}`);
+  return json;
+}
+
+async function connectQbo() {
+  const verifier = randomHex();
+  save(KEY.qboVerifier, { v: verifier, at: Date.now() });
+  window.open(`${ORIGIN}/qbo/start?state=${await sha256hex(verifier)}`, "_blank");
+  pollQboClaim();
+}
+
+async function pollQboClaim() {
+  const pending = load(KEY.qboVerifier, null);
+  if (!pending || Date.now() - pending.at > 5 * 60 * 1000) { drop(KEY.qboVerifier); return; }
+  if ($("itemsBody")) $("itemsBody").innerHTML = `<p class="muted">Finish connecting in the other tab, then come back here. This page updates on its own.</p>`;
+  for (let i = 0; i < 150; i++) {
+    try {
+      const r = await fetch(`${ORIGIN}/claim`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ verifier: pending.v }) });
+      if (r.ok) {
+        const b = await r.json();
+        drop(KEY.qboVerifier);
+        if (b.error || !b.access_token || !b.realm_id) { toast(`Not connected: ${b.error || "no access was granted"}`); return renderItems(); }
+        setQbo(b);
+        return loadItems();
+      }
+    } catch {}
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  drop(KEY.qboVerifier);
+  renderItems();
+}
+
+function openItems() {
+  if (!S.user?.isManager) return toast("Only admins and managers can manage service items");
+  S.itemsOpen = true;
+  render();
+  window.scrollTo(0, 0);
+  Q.creds = load(KEY.qbo, null);
+  if (Q.creds) loadItems(); else renderItems();
+}
+
+async function loadItems() {
+  $("itemsBody").innerHTML = `<p class="muted">Loading from QuickBooks Online&hellip;</p>`;
+  try {
+    const [items, accts] = await Promise.all([
+      qbo("GET", "query", { query: "select * from Item where Type = 'Service' and Active in (true, false) maxresults 1000" }),
+      qbo("GET", "query", { query: "select * from Account where AccountType = 'Income' and Active = true maxresults 200" }),
+    ]);
+    Q.items = (items.QueryResponse?.Item || []).sort((a, b) => a.Name.localeCompare(b.Name, undefined, { sensitivity: "base" }));
+    Q.accounts = accts.QueryResponse?.Account || [];
+    // New items use the income account most existing service items use.
+    const counts = {};
+    for (const it of Q.items) if (it.Active && it.IncomeAccountRef?.value) counts[it.IncomeAccountRef.value] = (counts[it.IncomeAccountRef.value] || 0) + 1;
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
+    Q.incomeAccount = best || Q.accounts[0]?.Id || null;
+  } catch (e) {
+    toast(e.message);
+  }
+  renderItems();
+}
+
+function renderItems() {
+  const body = $("itemsBody");
+  if (!body) return;
+  if (!Q.creds) {
+    body.innerHTML = `<p>Service items live in QuickBooks Online, so Beeline needs a one-time connection there (admins only).</p>
+      <button class="btn primary big" id="qboConnect">Connect QuickBooks Online</button>`;
+    $("qboConnect").onclick = connectQbo;
+    return;
+  }
+  const active = Q.items.filter((i) => i.Active), archived = Q.items.filter((i) => !i.Active);
+  const acctOptions = Q.accounts.map((a) => `<option value="${esc(a.Id)}" ${a.Id === Q.incomeAccount ? "selected" : ""}>${esc(a.Name)}</option>`).join("");
+  body.innerHTML = `
+    <div class="field"><label>Add a service item</label>
+      <div class="row"><input type="text" id="newItem" placeholder="e.g. Drone Footage" maxlength="100"><button class="btn primary" id="addItem">Add</button></div></div>
+    ${Q.accounts.length > 1 ? `<details><summary>Income account for new items</summary>
+      <div class="field"><select id="itemAccount">${acctOptions}</select></div></details>` : ""}
+    <div class="section-title">Active (${active.length})</div>
+    <div>${active.map((i) => `<div class="item-row"><div class="name">${esc(i.Name)}</div>
+      <button class="btn" data-rename="${esc(i.Id)}">Rename</button>
+      <button class="btn danger" data-archive="${esc(i.Id)}">Remove</button></div>`).join("") || `<p class="muted">No service items yet.</p>`}</div>
+    ${archived.length ? `<details><summary>Removed (${archived.length})</summary>
+      ${archived.map((i) => `<div class="item-row archived"><div class="name">${esc(i.Name.replace(/ \(deleted.*\)$/, ""))}</div>
+        <button class="btn" data-restore="${esc(i.Id)}">Restore</button></div>`).join("")}</details>` : ""}
+    <p class="muted small" style="margin-top:16px">Removing hides an item from new timesheets. QuickBooks keeps it, so past timesheets and reports stay correct, and you can restore it anytime.</p>
+    <button class="btn ghost" id="qboDisconnect">Disconnect QuickBooks Online on this device</button>`;
+  $("addItem").onclick = addItem;
+  $("newItem").onkeydown = (e) => { if (e.key === "Enter") addItem(); };
+  if ($("itemAccount")) $("itemAccount").onchange = (e) => (Q.incomeAccount = e.target.value);
+  $("qboDisconnect").onclick = () => { drop(KEY.qbo); Q.creds = null; renderItems(); };
+  body.onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const find = (id) => Q.items.find((i) => i.Id === id);
+    if (b.dataset.archive) {
+      const it = find(b.dataset.archive);
+      if (confirmInline(b, `Remove`)) updateItem(it, { Active: false }, `Removed ${it.Name}`);
+    } else if (b.dataset.restore) {
+      const it = find(b.dataset.restore);
+      updateItem(it, { Active: true, Name: it.Name.replace(/ \(deleted.*\)$/, "") }, "Restored");
+    } else if (b.dataset.rename) {
+      const it = find(b.dataset.rename);
+      const row = b.closest(".item-row");
+      row.innerHTML = `<input type="text" value="${esc(it.Name)}" maxlength="100" style="flex:1">
+        <button class="btn primary">Save</button><button class="btn">Cancel</button>`;
+      const [input, saveB, cancelB] = [row.querySelector("input"), ...row.querySelectorAll("button")];
+      input.focus();
+      cancelB.onclick = (ev) => { ev.stopPropagation(); renderItems(); };
+      saveB.onclick = (ev) => {
+        ev.stopPropagation();
+        const name = input.value.trim();
+        if (name && name !== it.Name) updateItem(it, { Name: name }, "Renamed"); else renderItems();
+      };
+    }
+  };
+}
+
+/// Two-tap confirm on a button: first tap asks "Sure?", second tap within 4s does it.
+function confirmInline(button, label) {
+  if (button.dataset.armed) return true;
+  button.dataset.armed = "1";
+  button.textContent = "Sure?";
+  setTimeout(() => { if (button.isConnected) { delete button.dataset.armed; button.textContent = label; } }, 4000);
+  return false;
+}
+
+async function addItem() {
+  const name = $("newItem").value.trim();
+  if (!name) return;
+  if (/[:\t\n]/.test(name)) return toast("Names can't include colons or tabs");
+  const existing = Q.items.find((i) => i.Name.replace(/ \(deleted.*\)$/, "").toLowerCase() === name.toLowerCase());
+  if (existing?.Active) return toast(`${existing.Name} already exists`);
+  if (existing) return updateItem(existing, { Active: true, Name: name }, `Restored ${name}`);
+  if (!Q.incomeAccount) return toast("No income account found in QuickBooks Online");
+  $("addItem").disabled = true;
+  try {
+    await qbo("POST", "item", { body: { Name: name, Type: "Service", IncomeAccountRef: { value: Q.incomeAccount } } });
+    toast(`Added ${name}`);
+  } catch (e) { toast(e.message); }
+  await loadItems();
+}
+
+async function updateItem(item, changes, done) {
+  try {
+    await qbo("POST", "item", { body: { sparse: true, Id: item.Id, SyncToken: item.SyncToken, ...changes } });
+    toast(done);
+  } catch (e) { toast(e.message); }
+  await loadItems();
+}
+
+$("itemsClose").onclick = () => { S.itemsOpen = false; render(); };
+
 // ---------- startup ----------
 let lastRefresh = 0;
 async function refresh(force) {
@@ -824,6 +1012,8 @@ async function start() {
   S.starting = false;
   render();
   if (S.user && location.hash === "#report") openReport();
+  if (S.user && location.hash === "#items") openItems();
+  if (load(KEY.qboVerifier, null)) pollQboClaim();
   clearInterval(tickTimer);
   tickTimer = setInterval(() => { tick(); refresh(false); }, 30000);
 }

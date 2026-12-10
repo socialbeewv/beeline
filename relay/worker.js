@@ -6,12 +6,18 @@
 //   CLIENT_ID (or AuthClientID)          text    - from the QuickBooks Time API app named "Beeline"
 //   CLIENT_SECRET (or AuthClientSecret)  secret  - from the same app
 //   REDIRECT_URI   text    - https://<this worker's address>/callback (must also be the app's OAuth Redirect URI)
+//   QboClientID    text    - from the Intuit Developer app "Beeline" (QuickBooks Online, admins only)
+//   QboClientSecret secret - from the same Intuit app
 // KV namespace binding: AUTH_KV (holds a finished sign-in for at most 5 minutes until Beeline collects it)
 
 const QB = "https://rest.tsheets.com/api/v1";
 // The phone app's files live in the Beeline GitHub repo (web/ folder) and are served from here at /app,
 // so app updates only need a GitHub push.
 const WEB = "https://raw.githubusercontent.com/socialbeewv/beeline/main/web/";
+// QuickBooks Online (service items only). Admins connect this separately from QuickBooks Time.
+const QBO_AUTH = "https://appcenter.intuit.com/connect/oauth2";
+const QBO_TOKEN = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
+const QBO_API = "https://quickbooks.api.intuit.com";
 const TYPES = { html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8",
   json: "application/json", webmanifest: "application/manifest+json", png: "image/png", svg: "image/svg+xml" };
 
@@ -71,6 +77,66 @@ export default {
       return json(pick(body));
     }
 
+    // ---- QuickBooks Online sign-in (admins managing service items) ----
+    if (req.method === "GET" && url.pathname === "/qbo/start") {
+      const state = url.searchParams.get("state");
+      if (!isHex64(state)) return page("Something's off", "Go back to Beeline and click Connect QuickBooks Online again.", 400);
+      if (!env.QboClientID) return page("Not set up yet", "QuickBooks Online keys haven't been added to the Beeline sign-in service.", 400);
+      const a = new URL(QBO_AUTH);
+      a.searchParams.set("client_id", env.QboClientID);
+      a.searchParams.set("response_type", "code");
+      a.searchParams.set("scope", "com.intuit.quickbooks.accounting");
+      a.searchParams.set("redirect_uri", url.origin + "/qbo/callback");
+      a.searchParams.set("state", state);
+      return Response.redirect(a.toString(), 302);
+    }
+
+    if (req.method === "GET" && url.pathname === "/qbo/callback") {
+      const state = url.searchParams.get("state");
+      const code = url.searchParams.get("code");
+      const realm = url.searchParams.get("realmId");
+      if (!isHex64(state)) return page("Something's off", "Go back to Beeline and try again.", 400);
+      if (!code || !realm) {
+        const msg = url.searchParams.get("error_description") || url.searchParams.get("error") || "Connection was cancelled.";
+        await env.AUTH_KV.put(state, JSON.stringify({ error: msg }), { expirationTtl: 300 });
+        return page("Not connected", msg, 400);
+      }
+      const r = await qboToken(env, { grant_type: "authorization_code", code, redirect_uri: url.origin + "/qbo/callback" });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok || !body.access_token) {
+        const msg = body.error_description || body.error || `QuickBooks Online answered ${r.status}`;
+        await env.AUTH_KV.put(state, JSON.stringify({ error: msg }), { expirationTtl: 300 });
+        return page("Not connected", msg, 400);
+      }
+      await env.AUTH_KV.put(state, JSON.stringify({ access_token: body.access_token, refresh_token: body.refresh_token,
+        expires_in: body.expires_in, realm_id: realm }), { expirationTtl: 300 });
+      return page("QuickBooks Online connected", "Go back to Beeline. It finishes on its own, and you can close this tab.");
+    }
+
+    if (req.method === "POST" && url.pathname === "/qbo/refresh") {
+      const { refresh_token } = await req.json().catch(() => ({}));
+      if (!refresh_token) return json({ error: "missing refresh_token" }, 400);
+      const r = await qboToken(env, { grant_type: "refresh_token", refresh_token });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok || !body.access_token) return json({ error: body.error_description || body.error || `QuickBooks Online answered ${r.status}` }, 401);
+      return json({ access_token: body.access_token, refresh_token: body.refresh_token, expires_in: body.expires_in });
+    }
+
+    // Only the two QuickBooks Online calls Beeline needs: look up items/accounts, and save an item.
+    if (url.pathname.startsWith("/qbo/api/")) {
+      const path = url.pathname.slice(9);
+      const ok = (req.method === "GET" && /^v3\/company\/\d+\/query$/.test(path)) ||
+                 (req.method === "POST" && /^v3\/company\/\d+\/item$/.test(path));
+      if (!ok) return json({ error: "not allowed" }, 403);
+      if (req.method === "GET" && !/^select /i.test(url.searchParams.get("query") || "")) return json({ error: "not allowed" }, 403);
+      const auth = req.headers.get("authorization") || "";
+      if (!auth.startsWith("Bearer ")) return json({ error: "connect QuickBooks Online first" }, 401);
+      const init = { method: req.method, headers: { authorization: auth, accept: "application/json" } };
+      if (req.method === "POST") { init.headers["content-type"] = "application/json"; init.body = await req.text(); }
+      const r = await fetch(QBO_API + "/" + path + url.search, init);
+      return new Response(r.body, { status: r.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+    }
+
     // Phone app: https://<this worker>/app
     if (req.method === "GET" && (url.pathname === "/app" || url.pathname.startsWith("/app/"))) {
       if (url.pathname === "/app") return Response.redirect(url.origin + "/app/", 302);
@@ -128,6 +194,15 @@ function isHex64(s) {
 async function sha256hex(text) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function qboToken(env, params) {
+  return fetch(QBO_TOKEN, {
+    method: "POST",
+    headers: { authorization: "Basic " + btoa(env.QboClientID + ":" + env.QboClientSecret),
+      "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams(params),
+  });
 }
 
 function json(obj, status = 200) {

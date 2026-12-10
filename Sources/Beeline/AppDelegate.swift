@@ -447,6 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, widget.isShowing ? "Hide desktop widget" : "Show desktop widget", #selector(toggleWidget))
         if clock.isManager {
             add(menu, "Team view\u{2026}", #selector(openTeam))
+            add(menu, "Manage service items\u{2026}", #selector(openServiceItems))
         }
         add(menu, "Time report\u{2026}", #selector(openReport))
         menu.addItem(.separator())
@@ -505,6 +506,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func clockOutNow() { Task { await clock.clockOut() } }
 
     @objc private func openTeam() { teamWindow.show() }
+
+    /// Opens the admin service item manager (in the Beeline web app, connected to QuickBooks Online).
+    @objc private func openServiceItems() { openWebApp("items") }
+
+    private func openWebApp(_ screen: String) {
+        guard let base = AuthRelay.baseURL,
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/app/#" + screen) else { return }
+        NSWorkspace.shared.open(url)
+    }
 
     /// Opens the printable time report (the Beeline web app) in the default browser.
     @objc private func openReport() {
