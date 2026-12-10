@@ -61,7 +61,10 @@ func hoursText(_ seconds: Int) -> String {
 struct HistoryView: View {
     let name: String
     let load: (Date, Date) async throws -> [HistoryRow]
+    var save: ((HistoryRow, Date?, Date?) async throws -> Void)? = nil
     let onClose: () -> Void
+
+    @State private var editing: HistoryRow?
 
     @State private var range: HistoryRange = .thisWeek
     @State private var rows: [HistoryRow] = []
@@ -136,6 +139,13 @@ struct HistoryView: View {
         .frame(width: 760, height: 560)
         .tint(beeGold)
         .task(id: range) { await reload() }
+        .sheet(item: $editing) { entry in
+            TimesheetEditor(entry: entry, onCancel: { editing = nil }) { start, end in
+                try await save?(entry, start, end)
+                editing = nil
+                await reload()
+            }
+        }
     }
 
     private func reload() async {
@@ -193,6 +203,9 @@ struct HistoryView: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+        .contentShape(Rectangle())
+        .onTapGesture { if save != nil && !e.manual { editing = e } }
+        .help(save != nil && !e.manual ? "Click to change the clock-in or clock-out time" : "")
     }
 
     private func timeRange(_ e: HistoryRow) -> String {
@@ -226,6 +239,11 @@ final class TeamController: ObservableObject {
 
     func history(userId: Int, from: Date, to: Date) async throws -> [HistoryRow] {
         try await clock.history(userId: userId, from: from, to: to)
+    }
+
+    func edit(_ row: HistoryRow, start: Date?, end: Date?) async throws {
+        try await clock.editTimesheet(row, start: start, end: end)
+        await refresh()
     }
 
     func refresh() async {
@@ -390,6 +408,7 @@ struct TeamView: View {
         .sheet(item: $selected) { row in
             HistoryView(name: row.name,
                         load: { from, to in try await team.history(userId: row.id, from: from, to: to) },
+                        save: { entry, start, end in try await team.edit(entry, start: start, end: end) },
                         onClose: { selected = nil })
         }
     }
@@ -438,5 +457,109 @@ final class TeamWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         team.stopAutoRefresh()
+    }
+}
+
+
+/// Change one timesheet's clock-in and clock-out (Team view → person → click a timesheet).
+struct TimesheetEditor: View {
+    let entry: HistoryRow
+    let onCancel: () -> Void
+    let onSave: (Date?, Date?) async throws -> Void
+
+    @State private var startText = ""
+    @State private var endText = ""
+    @State private var problem: String?
+    @State private var saving = false
+
+    private var live: Bool { entry.end == nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit timesheet").font(.system(size: 16, weight: .bold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text([entry.client, entry.subJob].compactMap { $0 }.joined(separator: " \u{203A} "))
+                    .font(.system(size: 13, weight: .semibold))
+                Text(dayText + (entry.serviceItem.map { " \u{00B7} \($0)" } ?? ""))
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Text("Clocked in").frame(width: 90, alignment: .leading)
+                TextField("8:00 AM", text: $startText).textFieldStyle(.roundedBorder).frame(width: 110)
+            }
+            HStack(spacing: 10) {
+                Text("Clocked out").frame(width: 90, alignment: .leading)
+                if live {
+                    Text("Still clocked in").foregroundStyle(.secondary)
+                } else {
+                    TextField("5:00 PM", text: $endText).textFieldStyle(.roundedBorder).frame(width: 110)
+                }
+            }
+            Text("Type a time like 8:15, 815a or 5:30pm. The date stays the same.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            if let p = problem {
+                Text(p).font(.system(size: 11.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+                Button(saving ? "Saving\u{2026}" : "Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(saving)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear {
+            startText = entry.start.map(ClockController.clockText) ?? ""
+            endText = entry.end.map(ClockController.clockText) ?? ""
+        }
+    }
+
+    private var dayText: String {
+        let f = DateFormatter()
+        f.dateFormat = "EEEE, MMM d"
+        return f.string(from: entry.start ?? entry.day)
+    }
+
+    private func save() {
+        guard let oldStart = entry.start else { return }
+        guard let newStart = ClockController.parseTime(startText, on: oldStart, near: oldStart) else {
+            problem = "Couldn't read the clock-in time."
+            return
+        }
+        var newEnd: Date? = nil
+        if !live, let oldEnd = entry.end {
+            // A shift that ran past midnight ends on the next day.
+            guard var e = ClockController.parseTime(endText, on: oldEnd, near: oldEnd) else {
+                problem = "Couldn't read the clock-out time."
+                return
+            }
+            if e <= newStart, let next = Calendar.current.date(byAdding: .day, value: 1, to: e),
+               Calendar.current.isDate(oldEnd, inSameDayAs: next) { e = next }
+            newEnd = e
+        }
+        if newStart > Date() { problem = "Clock-in can't be in the future."; return }
+        if let e = newEnd {
+            if e <= newStart { problem = "Clock-out has to be after clock-in."; return }
+            if e > Date() { problem = "Clock-out can't be in the future."; return }
+        }
+        let startChanged = abs(newStart.timeIntervalSince(oldStart)) >= 30
+        let endChanged = newEnd.map { e in entry.end.map { abs(e.timeIntervalSince($0)) >= 30 } ?? true } ?? false
+        guard startChanged || endChanged else { onCancel(); return }
+        problem = nil
+        saving = true
+        Task {
+            do {
+                try await onSave(startChanged ? newStart : nil, endChanged ? newEnd : nil)
+            } catch {
+                let msg = error.localizedDescription
+                problem = msg.lowercased().contains("overlap")
+                    ? "QuickBooks didn't accept that: it overlaps another of their timesheets. Fix that one first, then try again."
+                    : "QuickBooks didn't accept that: \(msg)"
+                saving = false
+            }
+        }
     }
 }

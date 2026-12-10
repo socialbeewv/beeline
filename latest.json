@@ -1,7 +1,7 @@
 {
-  "version": "0.12.1",
-  "build": 24,
+  "version": "0.13",
+  "build": 25,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Safer updates: the new version is fully built before the old one is replaced, so Beeline never disappears mid-update."
+  "notes": "Admins: in Team view, click a person, then click any timesheet to change its clock-in or clock-out time."
 }

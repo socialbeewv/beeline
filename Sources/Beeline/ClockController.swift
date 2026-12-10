@@ -721,10 +721,53 @@ final class ClockController: ObservableObject {
         return candidates.max()
     }
 
+    /// Reads a typed time ("8:15", "815a", "5:30pm") on a given day. Without AM/PM it picks the reading
+    /// closest to `near` (usually the time already on the timesheet). Nil if it can't be read.
+    static func parseTime(_ raw: String, on day: Date, near: Date) -> Date? {
+        var t = raw.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ".", with: "")
+        var meridiem: String?
+        for suffix in ["am", "pm", "a", "p"] where t.hasSuffix(suffix) {
+            meridiem = String(suffix.prefix(1))
+            t = String(t.dropLast(suffix.count))
+            break
+        }
+        var hour = 0, minute = 0
+        if t.contains(":") {
+            let parts = t.split(separator: ":")
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
+            hour = h; minute = m
+        } else {
+            guard let n = Int(t) else { return nil }
+            if t.count <= 2 { hour = n } else { hour = n / 100; minute = n % 100 }
+        }
+        guard (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+        var hours: [Int]
+        switch meridiem {
+        case "a": guard hour <= 12 else { return nil }; hours = [hour % 12]
+        case "p": guard hour <= 12 else { return nil }; hours = [hour == 12 ? 12 : hour + 12]
+        default: hours = hour > 12 || hour == 0 ? [hour] : [hour % 12 + 12, hour % 12]
+        }
+        let base = Calendar.current.startOfDay(for: day)
+        let candidates = hours.compactMap { Calendar.current.date(bySettingHour: $0, minute: minute, second: 0, of: base) }
+        return candidates.min { abs($0.timeIntervalSince(near)) < abs($1.timeIntervalSince(near)) }
+    }
+
     static func clockText(_ d: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "h:mm a"
         return f.string(from: d)
+    }
+
+    /// Changes someone's clock-in/clock-out on a past or current timesheet (managers, from the Team view).
+    func editTimesheet(_ row: HistoryRow, start: Date?, end: Date?) async throws {
+        await ensureFresh()
+        guard let qb, isManager else { throw QBError.unexpected("only admins and managers can edit timesheets") }
+        var cf: [String: String] = [:]
+        if let field = serviceField, let item = row.serviceItem { cf[String(field.id)] = item }
+        try await qb.updateTimes(timesheetId: row.id, start: start, end: end, customfields: cf)
+        log.append([QBTime.iso(Date()), "team_edit", row.client,
+                    "#\(row.id) start \(start.map(QBTime.iso) ?? "-") end \(end.map(QBTime.iso) ?? "-")", "ok"])
+        if row.id == openTimesheetId, let start { since = start; onChange?() }
     }
 
     /// One person's timesheet history (managers and admins only), with the service item filled in.
