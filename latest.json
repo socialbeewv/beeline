@@ -1,7 +1,7 @@
 {
-  "version": "0.12",
-  "build": 23,
+  "version": "0.12.1",
+  "build": 24,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Admins: Manage service items\u2026 in the menu adds, renames, removes and restores service items in QuickBooks."
+  "notes": "Safer updates: the new version is fully built before the old one is replaced, so Beeline never disappears mid-update."
 }

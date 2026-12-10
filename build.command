@@ -16,15 +16,13 @@ fi
 swift build -c release
 
 APP="$HOME/Applications/Beeline.app"
-pkill -x Beeline 2>/dev/null || true
-for i in 1 2 3 4 5; do pgrep -x Beeline >/dev/null || break; sleep 1; done
-pkill -9 -x Beeline 2>/dev/null || true
-mkdir -p "$HOME/Applications"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Beeline "$APP/Contents/MacOS/Beeline"
-cp Info.plist "$APP/Contents/Info.plist"
-cp Resources/* "$APP/Contents/Resources/"
+# Put the new app together in a staging folder first. The installed app is only replaced once the
+# new one is completely built and signed, so a failed or interrupted update never leaves you without Beeline.
+STAGE="$(mktemp -d)/Beeline.app"
+mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
+cp .build/release/Beeline "$STAGE/Contents/MacOS/Beeline"
+cp Info.plist "$STAGE/Contents/Info.plist"
+cp Resources/* "$STAGE/Contents/Resources/"
 # Sign with the same identity every time so macOS remembers Beeline's permissions (Accessibility,
 # browser access) across updates. A private signing certificate is made once on this Mac and kept
 # in the login keychain. If anything goes wrong, fall back to the old one-off signature.
@@ -57,10 +55,25 @@ CNF
   rm -rf "$TMP"
 fi
 if security find-certificate -c "$IDENTITY" >/dev/null 2>&1 \
-   && codesign --force --sign "$IDENTITY" --identifier com.socialbeewv.beeline "$APP" 2>/dev/null; then
+   && perl -e 'alarm 90; exec @ARGV' codesign --force --sign "$IDENTITY" --identifier com.socialbeewv.beeline "$STAGE" 2>/dev/null; then
   echo "Signed with $IDENTITY."
 else
-  codesign --force --sign - "$APP"
+  codesign --force --sign - "$STAGE"
+fi
+
+# Swap the new app in: quit the old one, keep it as a backup until the new one is in place.
+pkill -x Beeline 2>/dev/null || true
+for i in 1 2 3 4 5; do pgrep -x Beeline >/dev/null || break; sleep 1; done
+pkill -9 -x Beeline 2>/dev/null || true
+mkdir -p "$HOME/Applications"
+BACKUP="$HOME/Applications/.Beeline-previous.app"
+rm -rf "$BACKUP"
+[ -d "$APP" ] && mv "$APP" "$BACKUP"
+if mv "$STAGE" "$APP"; then
+  rm -rf "$BACKUP"
+else
+  echo "Couldn't install the new version; putting the previous one back."
+  [ -d "$BACKUP" ] && mv "$BACKUP" "$APP"
 fi
 
 open "$APP"
