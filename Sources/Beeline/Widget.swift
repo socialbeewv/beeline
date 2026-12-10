@@ -19,6 +19,30 @@ final class WidgetSettings: ObservableObject {
         didSet { UserDefaults.standard.set(opacity, forKey: "widgetOpacity") }
     }
 
+    /// Where the widget sits among other windows.
+    enum Layer: String, CaseIterable, Identifiable {
+        case onTop, normal, desktop
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .onTop: return "Always on top"
+            case .normal: return "Like a normal window"
+            case .desktop: return "On the desktop, behind other windows"
+            }
+        }
+        var level: NSWindow.Level {
+            switch self {
+            case .onTop: return .floating
+            case .normal: return .normal
+            case .desktop: return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+            }
+        }
+    }
+
+    @Published var layer: Layer {
+        didSet { UserDefaults.standard.set(layer.rawValue, forKey: "widgetLayer") }
+    }
+
     /// Every widget color someone can change. Missing = Beeline's default.
     enum ThemeKey: String, CaseIterable, Identifiable {
         case allText, clientName, time, serviceItem, notes, clientList
@@ -99,6 +123,7 @@ final class WidgetSettings: ObservableObject {
     }
 
     private init() {
+        layer = Layer(rawValue: UserDefaults.standard.string(forKey: "widgetLayer") ?? "") ?? .onTop
         var saved = UserDefaults.standard.dictionary(forKey: "widgetTheme") as? [String: String] ?? [:]
         if saved.isEmpty, let old = UserDefaults.standard.string(forKey: "widgetTextColor"), !old.isEmpty {
             saved[ThemeKey.allText.rawValue] = old   // carry over the 0.10.6 text color
@@ -752,13 +777,15 @@ final class WidgetController {
                          styleMask: [.nonactivatingPanel, .borderless],
                          backing: .buffered, defer: false)
         p.contentView = host
-        p.level = .floating
+        p.level = settings.layer.level
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
         p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.collectionBehavior = settings.layer == .desktop
+            ? [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            : [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         if !p.setFrameUsingName("BeelineWidget") {
             let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
@@ -778,11 +805,21 @@ final class WidgetController {
                 Task { @MainActor in
                     self?.fitToContent()
                     self?.applyOpacity()
+                    self?.applyLayer()
                 }
             }
         ]
         fitToContent()
         applyOpacity()
+    }
+
+    private func applyLayer() {
+        guard let p = panel, p.level != settings.layer.level else { return }
+        p.level = settings.layer.level
+        p.collectionBehavior = settings.layer == .desktop
+            ? [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            : [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.orderFrontRegardless()
     }
 
     private func applyOpacity() {

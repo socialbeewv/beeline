@@ -134,6 +134,11 @@ struct PreferencesView: View {
             }
 
             Section("Widget") {
+                Picker("Position", selection: $widgetSettings.layer) {
+                    ForEach(WidgetSettings.Layer.allCases) { Text($0.label).tag($0) }
+                }
+                Text("\u{201C}Like a normal window\u{201D} lets other apps cover it; click it to bring it forward. \u{201C}On the desktop\u{201D} keeps it behind everything, like a desktop widget.")
+                    .font(.caption).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Transparency: \(Int(widgetSettings.opacity * 100))% visible")
                     Slider(value: $widgetSettings.opacity, in: 0.3...1.0)

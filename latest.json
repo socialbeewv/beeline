@@ -1,7 +1,7 @@
 {
-  "version": "0.13",
-  "build": 25,
+  "version": "0.13.1",
+  "build": 26,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Admins: in Team view, click a person, then click any timesheet to change its clock-in or clock-out time."
+  "notes": "New: Preferences \u2192 Widget \u2192 Position. Keep the widget on top, let other windows cover it, or put it on the desktop behind everything."
 }
