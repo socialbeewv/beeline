@@ -866,8 +866,31 @@ function openItems() {
   S.itemsOpen = true;
   render();
   window.scrollTo(0, 0);
-  Q.creds = load(KEY.qbo, null);
-  if (Q.creds) loadItems(); else renderItems();
+  renderItemsSimple();
+}
+
+/// Service items are kept in QuickBooks Online. Beeline shows the current list (from QuickBooks Time)
+/// and opens QuickBooks' own Products & services page to add, rename or remove them.
+function renderItemsSimple() {
+  const body = $("itemsBody");
+  if (!body) return;
+  body.innerHTML = `
+    <a class="btn primary big" style="display:block;text-align:center;text-decoration:none" href="https://qbo.intuit.com/app/items" target="_blank" rel="noopener">Open Products &amp; services in QuickBooks</a>
+    <div class="summary" style="margin-top:14px">
+      <p><b>Add:</b> New &rarr; Service &rarr; type the name &rarr; Save and close.</p>
+      <p><b>Remove:</b> find the item, open the Action menu &rarr; Make inactive. Past timesheets stay correct.</p>
+      <p><b>Rename:</b> Action menu &rarr; Edit &rarr; change the name &rarr; Save and close.</p>
+    </div>
+    <div class="row between" style="margin-top:6px">
+      <div class="section-title">In Beeline now (${S.items.length})</div>
+      <button class="btn ghost" id="itemsRefresh">Refresh</button>
+    </div>
+    <div>${S.items.map((i) => `<div class="item-row"><div class="name">${esc(i.name)}</div></div>`).join("") || `<p class="muted">No service items found.</p>`}</div>`;
+  $("itemsRefresh").onclick = async () => {
+    $("itemsRefresh").textContent = "Refreshing\u2026";
+    try { S.filters.clear(); await loadServiceItems(); toast("Service items refreshed"); } catch (e) { toast(e.message); }
+    renderItemsSimple();
+  };
 }
 
 async function loadItems() {
@@ -1013,7 +1036,6 @@ async function start() {
   render();
   if (S.user && location.hash === "#report") openReport();
   if (S.user && location.hash === "#items") openItems();
-  if (load(KEY.qboVerifier, null)) pollQboClaim();
   clearInterval(tickTimer);
   tickTimer = setInterval(() => { tick(); refresh(false); }, 30000);
 }
