@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import ServiceManagement
 
 /// Beeline: menu-bar icon + always-on-top clock widget + client-switch detection.
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let auth = AuthController()
     private let preferences = PreferencesController()
     private let notice = NoticeController()
+    private var clientWatch: AnyCancellable?
     private lazy var team = TeamController(clock: clock)
     private lazy var teamWindow = TeamWindowController(team: team)
     private var reminderTimer: Timer?
@@ -74,6 +76,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Launch
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A reminder is about your clock, so once you switch clients, clock in or clock out, it goes away.
+        clientWatch = clock.$current
+            .map { $0?.key }
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in Task { @MainActor in self?.notice.close() } }
         // Close any older copy still running (for example, right after an update).
         if let id = Bundle.main.bundleIdentifier {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: id)

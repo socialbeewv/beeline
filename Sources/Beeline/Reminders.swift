@@ -108,6 +108,9 @@ struct NoticeView: View {
         .background(RoundedRectangle(cornerRadius: 16).fill(.regularMaterial))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(beeGold.opacity(0.45), lineWidth: 1))
         .tint(beeGold)
+        // Clicking anywhere on the card (outside its buttons) dismisses it.
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .onTapGesture { onClose() }
     }
 }
 

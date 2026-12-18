@@ -1,7 +1,7 @@
 {
-  "version": "0.13.1",
-  "build": 26,
+  "version": "0.13.2",
+  "build": 27,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "New: Preferences \u2192 Widget \u2192 Position. Keep the widget on top, let other windows cover it, or put it on the desktop behind everything."
+  "notes": "Reminders now close by themselves when you switch clients, clock in or clock out, and close when you click on them."
 }
