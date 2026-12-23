@@ -235,8 +235,7 @@ final class Reminders {
         let minutes = ReminderSettings.minutes(from: now)
 
         // Left on the clock since an earlier day (forgot to clock out): offer to end it when they stopped.
-        if let since = clock.since, clock.current != nil, since < Calendar.current.startOfDay(for: now),
-           overnightHandledDay != today {
+        if let since = clock.since, clock.overnightNeedsFix, overnightHandledDay != today {
             showOvernight(since: since, today: today)
             return
         }
@@ -352,10 +351,7 @@ final class Reminders {
 
     private func showOvernight(since: Date, today: String) {
         overnightHandledDay = today
-        // Suggest the usual end-of-day time on the day they started (or an hour after they started).
-        var stop = Calendar.current.date(bySettingHour: settings.endMinutes / 60, minute: settings.endMinutes % 60,
-                                         second: 0, of: since) ?? since.addingTimeInterval(3600)
-        if stop <= since { stop = since.addingTimeInterval(3600) }
+        let stop = clock.suggestedStop
         let day = DateFormatter()
         day.dateFormat = "EEE h:mm a"
         let client = clock.current?.client ?? "your client"
@@ -366,10 +362,8 @@ final class Reminders {
                 NoticeButton(title: "I stopped at \(day.string(from: stop))") { [weak self] in
                     Task { await self?.clock.clockOut(at: stop) }
                 },
-                NoticeButton(title: "Clock out now") { [weak self] in
-                    Task { await self?.clock.clockOut(at: Date()) }
-                },
-                NoticeButton(title: "I really worked overnight") { },
+                NoticeButton(title: "Different time\u{2026}") { [weak self] in self?.openPicker() },
+                NoticeButton(title: "I really worked overnight") { [weak self] in self?.clock.keepOvernight() },
             ])
     }
 

@@ -283,6 +283,8 @@ struct WidgetView: View {
     @State private var startProblem: String?
     @State private var pickerText = ""
     @State private var pickerProblem: String?
+    @State private var stopText = ""
+    @State private var stopProblem: String?
     @FocusState private var searchFocused: Bool
     @FocusState private var notesFocused: Bool
 
@@ -306,6 +308,7 @@ struct WidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
+            if clock.overnightNeedsFix { overnightRow }
             if editingStart && clock.since != nil { startRow }
             if let fix = clock.startFixToConfirm { confirmFixRow(fix) }
             if clock.pendingSwitch != nil
@@ -318,7 +321,7 @@ struct WidgetView: View {
             if let s = updater.status {
                 Text(s).font(.system(size: 11)).foregroundStyle(WidgetSettings.shared.accent)
             }
-            if picking { picker }
+            if picking && !clock.overnightNeedsFix { picker }
         }
         .foregroundStyle(settings.textStyle(.allText))
         .padding(.horizontal, 14)
@@ -423,12 +426,12 @@ struct WidgetView: View {
                 clock.clockInStart = nil
                 if picking { Task { @MainActor in try? await Task.sleep(nanoseconds: 80_000_000); searchFocused = true } }
             } label: {
-                Text(picking ? "Done" : (clock.current == nil ? "Clock in" : "Switch"))
+                Text(picking && !clock.overnightNeedsFix ? "Done" : (clock.current == nil ? "Clock in" : "Switch"))
                     .font(.system(size: 12, weight: .semibold))
             }
             .buttonStyle(ThemedButtonStyle(fill: settings.color(.switchButton) ?? Color.primary.opacity(0.12),
                                            text: settings.color(.switchText).map { AnyShapeStyle($0) } ?? settings.textStyle(.allText)))
-            .disabled(clock.busy)
+            .disabled(clock.busy || clock.overnightNeedsFix)
 
             if clock.current != nil {
                 Button(action: onClockOut) {
@@ -436,10 +439,73 @@ struct WidgetView: View {
                         .foregroundStyle(settings.color(.stopButton) ?? settings.accent)
                 }
                 .buttonStyle(.borderless)
-                .help("Clock out")
-                .disabled(clock.busy)
+                .help(clock.overnightNeedsFix ? "Set when you stopped, below" : "Clock out")
+                .disabled(clock.busy || clock.overnightNeedsFix)
             }
         }
+    }
+
+    // MARK: Left on the clock overnight
+
+    /// Shows by itself when the timesheet began on an earlier day: type when you stopped, then clock in fresh.
+    private var overnightRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Still on the clock from \(dayTimeText(clock.since ?? Date())). When did you stop?")
+                .font(.system(size: 12, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                TextField("5:30 PM", text: $stopText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .frame(width: 80)
+                    .onSubmit { saveStop() }
+                Button("Clock out then") { saveStop() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(clock.busy)
+                Spacer(minLength: 4)
+                Button("I worked overnight") { clock.keepOvernight() }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            }
+            if let p = stopProblem {
+                Text(p).font(.system(size: 11)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7).fill(WidgetSettings.shared.accent.opacity(0.18)))
+        .onAppear {
+            stopText = timeText(clock.suggestedStop)
+            stopProblem = nil
+        }
+    }
+
+    private func saveStop() {
+        guard let since = clock.since else { return }
+        guard var stop = ClockController.parseTime(stopText, on: since, near: clock.suggestedStop) else {
+            stopProblem = "Type a time like 5:30 or 6:15pm."
+            return
+        }
+        // A time before they started means after midnight, so it's on the next day.
+        if stop <= since, let next = Calendar.current.date(byAdding: .day, value: 1, to: stop) { stop = next }
+        guard stop > since, stop <= Date() else {
+            stopProblem = "That has to be after \(dayTimeText(since)) and before now."
+            return
+        }
+        stopProblem = nil
+        Task {
+            await clock.clockOut(at: stop)
+            // Straight into clocking in for today.
+            if clock.current == nil { clock.pickerRequest += 1 }
+        }
+    }
+
+    private func dayTimeText(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "EEE h:mm a"
+        return f.string(from: d)
     }
 
     // MARK: Start time fix (e.g. you got in at 7:30 but clocked in at 7:47)

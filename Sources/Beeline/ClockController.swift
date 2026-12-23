@@ -262,8 +262,42 @@ final class ClockController: ObservableObject {
     // MARK: Clock actions
 
     /// Switches job and/or task. Closes the open timesheet (saving its notes) and opens a new one at `requested`.
+    // MARK: Left on the clock overnight
+
+    /// The start of a timesheet the person says really did run overnight, so Beeline stops asking about it.
+    @Published private var overnightOK: Date?
+
+    /// True when the current timesheet began on an earlier day and hasn't been confirmed as real overnight
+    /// work. Starts at 4 AM so someone working a little past midnight isn't interrupted.
+    var overnightNeedsFix: Bool {
+        guard current != nil, let since, since != overnightOK else { return false }
+        let today = Calendar.current.startOfDay(for: Date())
+        return since < today && Date() >= today.addingTimeInterval(4 * 3600)
+    }
+
+    func keepOvernight() {
+        overnightOK = since
+        error = nil
+        onChange?()
+    }
+
+    /// Best guess at when they stopped: the usual end of day on the day they started.
+    var suggestedStop: Date {
+        guard let since else { return Date() }
+        let minutes = UserDefaults.standard.object(forKey: "rem.endMinutes") as? Int ?? (17 * 60 + 30)
+        let usual = Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: since)
+        if let usual, usual > since { return usual }
+        return min(since.addingTimeInterval(3600), Date())
+    }
+
     func switchTo(_ option: ClientOption, task newTask: String? = nil, at requested: Date = Date(),
                   serviceItem explicitItem: String? = nil) async {
+        // Switching now would record the whole night as work, so close that timesheet first.
+        guard !overnightNeedsFix else {
+            error = "First set when you stopped, below."
+            onChange?()
+            return
+        }
         var item: String? = explicitItem
         if item == nil, let jobId = option.jobcodeId, serviceField != nil {
             item = await rememberedItem(for: option, jobId: jobId)

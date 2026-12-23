@@ -1,7 +1,7 @@
 {
-  "version": "0.13.3",
-  "build": 28,
+  "version": "0.13.4",
+  "build": 29,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Forgot to clock out? Beeline now notices when you've been on the clock since an earlier day and lets you clock out at the time you actually stopped. Admins can also clock someone out from Team view."
+  "notes": "Left on the clock overnight? The widget now asks when you stopped, clocks you out at that time, then opens the client list so you can clock in for today."
 }

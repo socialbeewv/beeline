@@ -509,10 +509,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let key = sender.representedObject as? String,
               let option = clock.options.first(where: { $0.key == key }) else { return }
         promptLog.append([iso.string(from: Date()), "", "", "menu", "manual", option.name, clock.current?.name ?? ""])
+        if clock.overnightNeedsFix, !widget.isShowing { toggleWidget() }
         Task { await clock.switchTo(option) }
     }
 
-    @objc private func clockOutNow() { Task { await clock.clockOut() } }
+    @objc private func clockOutNow() {
+        // Left on overnight: the widget asks when they actually stopped instead of using "now".
+        if clock.overnightNeedsFix {
+            if !widget.isShowing { toggleWidget() }
+            return
+        }
+        Task { await clock.clockOut() }
+    }
 
     @objc private func openTeam() { teamWindow.show() }
 
