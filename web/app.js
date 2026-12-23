@@ -452,6 +452,7 @@ function renderStatus() {
     <div class="label"><span class="dot"></span>On the clock</div>
     <div class="client">${esc(parts[0])}</div>
     ${parts.length > 1 ? `<div class="path">${esc(parts.slice(1).join(ARROW))}</div>` : ""}
+    ${ymd(o.start) !== ymd(new Date()) ? `<div class="error-bar" style="margin:10px 0 0">Still clocked in since ${esc(o.start.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }))}. Forgot to clock out? Tap Clock out and set when you stopped.</div>` : ""}
     <div class="timer" id="timer">${dur((Date.now() - o.start) / 1000)}</div>
     <button class="since" id="sinceBtn">since ${esc(clock(o.start))} &#9998;</button>
     ${S.field ? `<div class="field"><label>${esc(S.field.name)}</label>
@@ -585,18 +586,33 @@ async function openItemPicker(jobId, current, onPick) {
   };
 }
 
+const localDT = (d) => `${ymd(d)}T${hhmm(d)}`;
+
+/// Clock out now, or at an earlier time, including a time on an earlier day
+/// (for when someone forgot to clock out and stayed on the clock overnight).
 function openClockOut() {
+  const o = S.open;
+  const startedEarlierDay = ymd(o.start) !== ymd(new Date());
+  // Suggest 5:30 PM on the day they started if they were left on overnight, otherwise now.
+  let suggested = new Date();
+  if (startedEarlierDay) {
+    suggested = new Date(o.start); suggested.setHours(17, 30, 0, 0);
+    if (suggested <= o.start) suggested = new Date(+o.start + 60 * 60000);
+  }
   openSheet(`
     <h2>Clock out</h2>
-    <button class="btn primary big" id="outNow">Clock out now</button>
-    <div class="field"><label>Or clock out at an earlier time</label>
-      <div class="row"><input type="time" id="outTime" value="${hhmm(new Date())}"><button class="btn" id="outAt">Save</button></div></div>`);
+    ${startedEarlierDay ? `<div class="summary"><p>You've been on the clock since <b>${esc(o.start.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</b>. If you forgot to clock out, set when you actually stopped.</p></div>` : ""}
+    <div class="field"><label>${startedEarlierDay ? "I stopped working at" : "Clock out at an earlier time"}</label>
+      <input type="datetime-local" id="outTime" value="${localDT(suggested)}" min="${localDT(new Date(+o.start + 60000))}" max="${localDT(new Date())}">
+      <button class="btn ${startedEarlierDay ? "primary" : ""} big" id="outAt">Clock out at this time</button></div>
+    <button class="btn ${startedEarlierDay ? "" : "primary"} big" id="outNow">Clock out now</button>`);
   $("outNow").onclick = () => { closeSheet(); run("Clocked out", () => clockOut(new Date())); };
   $("outAt").onclick = () => {
-    const at = timeToday($("outTime").value, new Date(+S.open.start + 60000));
-    if (!at) return toast(`Pick a time between ${clock(S.open.start)} and now`);
+    const v = $("outTime").value;
+    const at = v ? new Date(v) : null;
+    if (!at || isNaN(at) || at <= o.start || at > new Date()) return toast(`Pick a time between ${clock(o.start)} and now`);
     closeSheet();
-    run(`Clocked out at ${clock(at)}`, () => clockOut(at));
+    run(`Clocked out at ${at.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`, () => clockOut(at));
   };
 }
 

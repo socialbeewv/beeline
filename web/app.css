@@ -55,11 +55,11 @@ h2 { font-size: 17px; margin: 0; }
 
 .field { margin-top: 14px; }
 .field label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-select, input[type=text], input[type=search], input[type=time], textarea {
+select, input[type=text], input[type=search], input[type=time], input[type=datetime-local], textarea {
   width: 100%; background: var(--card2); color: var(--text); border: 1px solid var(--line);
   border-radius: 12px; padding: 12px; font-size: 16px; font-family: inherit; }
 textarea { min-height: 64px; resize: vertical; }
-input[type=time] { min-height: 46px; }
+input[type=time], input[type=datetime-local] { min-height: 46px; }
 select:focus, input:focus, textarea:focus { outline: 2px solid var(--gold-dim); border-color: var(--gold); }
 
 .pill { background: var(--gold-dim); color: var(--gold); border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 700; }
