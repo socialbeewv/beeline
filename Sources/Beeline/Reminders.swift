@@ -178,6 +178,8 @@ final class Reminders {
     private var lastMorningDay = ""
     private var morningSnoozeUntil: Date?
     private var dayOff = ""
+    /// The day the "still clocked in since yesterday" card was last handled.
+    private var overnightHandledDay = ""
     private var lastCheckIn = Date()
     private var lastEndDay = ""
     private var endSnoozeUntil: Date?
@@ -231,6 +233,13 @@ final class Reminders {
         guard !notice.isShowing, !isBusyElsewhere(), idle < 120 else { return }
         let today = dayFormat.string(from: now)
         let minutes = ReminderSettings.minutes(from: now)
+
+        // Left on the clock since an earlier day (forgot to clock out): offer to end it when they stopped.
+        if let since = clock.since, clock.current != nil, since < Calendar.current.startOfDay(for: now),
+           overnightHandledDay != today {
+            showOvernight(since: since, today: today)
+            return
+        }
 
         // "Are you clocked in?" after a few minutes of use without being clocked in.
         if settings.activeEnabled, clock.current == nil, clock.pendingSwitch == nil, let start = activeSince,
@@ -339,6 +348,29 @@ final class Reminders {
         notice.show(title: reason == "wake" ? "Welcome back! Ready to clock in?" : "Good morning! Time to clock in.",
                     message: "You're not clocked in to QuickBooks Time yet.",
                     buttons: buttons)
+    }
+
+    private func showOvernight(since: Date, today: String) {
+        overnightHandledDay = today
+        // Suggest the usual end-of-day time on the day they started (or an hour after they started).
+        var stop = Calendar.current.date(bySettingHour: settings.endMinutes / 60, minute: settings.endMinutes % 60,
+                                         second: 0, of: since) ?? since.addingTimeInterval(3600)
+        if stop <= since { stop = since.addingTimeInterval(3600) }
+        let day = DateFormatter()
+        day.dateFormat = "EEE h:mm a"
+        let client = clock.current?.client ?? "your client"
+        notice.show(
+            title: "Still clocked in since \(day.string(from: since))",
+            message: "Looks like \(client) stayed on the clock overnight. Pick when you actually stopped, then clock in fresh for today.",
+            buttons: [
+                NoticeButton(title: "I stopped at \(day.string(from: stop))") { [weak self] in
+                    Task { await self?.clock.clockOut(at: stop) }
+                },
+                NoticeButton(title: "Clock out now") { [weak self] in
+                    Task { await self?.clock.clockOut(at: Date()) }
+                },
+                NoticeButton(title: "I really worked overnight") { },
+            ])
     }
 
     private func showAreYouClockedIn(since start: Date, today: String, now: Date) {

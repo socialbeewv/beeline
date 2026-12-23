@@ -489,13 +489,10 @@ struct TimesheetEditor: View {
             }
             HStack(spacing: 10) {
                 Text("Clocked out").frame(width: 90, alignment: .leading)
-                if live {
-                    Text("Still clocked in").foregroundStyle(.secondary)
-                } else {
-                    TextField("5:00 PM", text: $endText).textFieldStyle(.roundedBorder).frame(width: 110)
-                }
+                TextField(live ? "Still clocked in" : "5:00 PM", text: $endText).textFieldStyle(.roundedBorder).frame(width: 130)
             }
-            Text("Type a time like 8:15, 815a or 5:30pm. The date stays the same.")
+            Text(live ? "Type a time like 8:15, 815a or 5:30pm. To clock them out, type when they stopped; leave it blank to keep them on the clock."
+                      : "Type a time like 8:15, 815a or 5:30pm. The date stays the same.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             if let p = problem {
                 Text(p).font(.system(size: 11.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -530,7 +527,16 @@ struct TimesheetEditor: View {
             return
         }
         var newEnd: Date? = nil
-        if !live, let oldEnd = entry.end {
+        let typedEnd = endText.trimmingCharacters(in: .whitespaces)
+        if live, !typedEnd.isEmpty {
+            // Clocking out someone left on the clock: the time is on the day they started, or the next day if earlier.
+            guard var e = ClockController.parseTime(typedEnd, on: oldStart, near: oldStart.addingTimeInterval(8 * 3600)) else {
+                problem = "Couldn't read the clock-out time."
+                return
+            }
+            if e <= newStart, let next = Calendar.current.date(byAdding: .day, value: 1, to: e) { e = next }
+            newEnd = e
+        } else if !live, let oldEnd = entry.end {
             // A shift that ran past midnight ends on the next day.
             guard var e = ClockController.parseTime(endText, on: oldEnd, near: oldEnd) else {
                 problem = "Couldn't read the clock-out time."

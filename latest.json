@@ -1,7 +1,7 @@
 {
-  "version": "0.13.2",
-  "build": 27,
+  "version": "0.13.3",
+  "build": 28,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Reminders now close by themselves when you switch clients, clock in or clock out, and close when you click on them."
+  "notes": "Forgot to clock out? Beeline now notices when you've been on the clock since an earlier day and lets you clock out at the time you actually stopped. Admins can also clock someone out from Team view."
 }
