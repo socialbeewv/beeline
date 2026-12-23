@@ -1,7 +1,7 @@
 {
-  "version": "0.13.4",
-  "build": 29,
+  "version": "0.13.5",
+  "build": 30,
   "source": "https://github.com/socialbeewv/beeline/archive/refs/heads/main.zip",
   "authRelay": "https://beeline-auth.orange-smoke-171c.workers.dev",
-  "notes": "Left on the clock overnight? The widget now asks when you stopped, clocks you out at that time, then opens the client list so you can clock in for today."
+  "notes": "Fixes editing a timesheet that ran overnight: 5:30 PM now means the day you clocked in, and the editor shows the date it will use."
 }

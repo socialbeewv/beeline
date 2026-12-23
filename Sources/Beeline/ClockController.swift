@@ -786,6 +786,17 @@ final class ClockController: ObservableObject {
         return candidates.min { abs($0.timeIntervalSince(near)) < abs($1.timeIntervalSince(near)) }
     }
 
+    /// Reads a typed clock-out for a timesheet that began at `start`: that same day, or the next day when the
+    /// time only makes sense after midnight. `near` settles AM/PM when it isn't typed. Nil if no reading
+    /// falls after the start and before now.
+    static func parseEnd(_ raw: String, after start: Date, near: Date, now: Date = Date()) -> Date? {
+        guard let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: start) else { return nil }
+        return [start, nextDay]
+            .compactMap { parseTime(raw, on: $0, near: near) }
+            .filter { $0 > start && $0 <= now && $0 < nextDay }
+            .min { abs($0.timeIntervalSince(near)) < abs($1.timeIntervalSince(near)) }
+    }
+
     static func clockText(_ d: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "h:mm a"

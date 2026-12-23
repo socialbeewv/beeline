@@ -490,9 +490,12 @@ struct TimesheetEditor: View {
             HStack(spacing: 10) {
                 Text("Clocked out").frame(width: 90, alignment: .leading)
                 TextField(live ? "Still clocked in" : "5:00 PM", text: $endText).textFieldStyle(.roundedBorder).frame(width: 130)
+                if let preview = endPreview {
+                    Text(preview).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
             }
             Text(live ? "Type a time like 8:15, 815a or 5:30pm. To clock them out, type when they stopped; leave it blank to keep them on the clock."
-                      : "Type a time like 8:15, 815a or 5:30pm. The date stays the same.")
+                      : "Type a time like 8:15, 815a or 5:30pm. The clock-out goes on the day you clocked in, or after midnight if it's earlier than the clock-in.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             if let p = problem {
                 Text(p).font(.system(size: 11.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -507,7 +510,7 @@ struct TimesheetEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 380)
+        .frame(width: 440)
         .onAppear {
             startText = entry.start.map(ClockController.clockText) ?? ""
             endText = entry.end.map(ClockController.clockText) ?? ""
@@ -520,33 +523,45 @@ struct TimesheetEditor: View {
         return f.string(from: entry.start ?? entry.day)
     }
 
+    private var originalEnd: String { entry.end.map(ClockController.clockText) ?? "" }
+
+    /// The typed clock-out, on the day the timesheet started (or after midnight if that's the only fit).
+    private func readEnd(after start: Date) -> Date? {
+        let sameDayEnd = entry.end.flatMap { Calendar.current.isDate($0, inSameDayAs: start) ? $0 : nil }
+        return ClockController.parseEnd(endText, after: start, near: sameDayEnd ?? start.addingTimeInterval(8 * 3600))
+    }
+
+    /// Spells out the day the clock-out lands on, so there's no guessing.
+    private var endPreview: String? {
+        guard let oldStart = entry.start else { return nil }
+        let typed = endText.trimmingCharacters(in: .whitespaces)
+        if typed == originalEnd { return entry.end.map(dayTime) }
+        let start = ClockController.parseTime(startText, on: oldStart, near: oldStart) ?? oldStart
+        return readEnd(after: start).map(dayTime)
+    }
+
+    private func dayTime(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, MMM d, h:mm a"
+        return f.string(from: d)
+    }
+
     private func save() {
         guard let oldStart = entry.start else { return }
         guard let newStart = ClockController.parseTime(startText, on: oldStart, near: oldStart) else {
             problem = "Couldn't read the clock-in time."
             return
         }
-        var newEnd: Date? = nil
+        if newStart > Date() { problem = "Clock-in can't be in the future."; return }
+        var newEnd: Date? = entry.end
         let typedEnd = endText.trimmingCharacters(in: .whitespaces)
-        if live, !typedEnd.isEmpty {
-            // Clocking out someone left on the clock: the time is on the day they started, or the next day if earlier.
-            guard var e = ClockController.parseTime(typedEnd, on: oldStart, near: oldStart.addingTimeInterval(8 * 3600)) else {
-                problem = "Couldn't read the clock-out time."
+        if typedEnd != originalEnd {
+            guard let e = readEnd(after: newStart) else {
+                problem = "The clock-out has to be a time after \(dayTime(newStart)) and before now."
                 return
             }
-            if e <= newStart, let next = Calendar.current.date(byAdding: .day, value: 1, to: e) { e = next }
-            newEnd = e
-        } else if !live, let oldEnd = entry.end {
-            // A shift that ran past midnight ends on the next day.
-            guard var e = ClockController.parseTime(endText, on: oldEnd, near: oldEnd) else {
-                problem = "Couldn't read the clock-out time."
-                return
-            }
-            if e <= newStart, let next = Calendar.current.date(byAdding: .day, value: 1, to: e),
-               Calendar.current.isDate(oldEnd, inSameDayAs: next) { e = next }
             newEnd = e
         }
-        if newStart > Date() { problem = "Clock-in can't be in the future."; return }
         if let e = newEnd {
             if e <= newStart { problem = "Clock-out has to be after clock-in."; return }
             if e > Date() { problem = "Clock-out can't be in the future."; return }
